@@ -1,0 +1,238 @@
+const VAGUE_TIMELINE_RE = /^(?:asap|immediately|soon|urgent|urgently)$/i;
+
+function isValidEvidenceRange(finding, rawRequest) {
+  if (typeof rawRequest !== 'string' || rawRequest.length === 0) {
+    return false;
+  }
+  if (typeof finding?.evidence !== 'string' || finding.evidence.trim().length === 0) {
+    return false;
+  }
+  if (!Number.isInteger(finding.start) || !Number.isInteger(finding.end)) {
+    return false;
+  }
+  if (finding.start < 0 || finding.end <= finding.start || finding.end > rawRequest.length) {
+    return false;
+  }
+  return rawRequest.slice(finding.start, finding.end) === finding.evidence;
+}
+
+function isSubjectiveOrAmbiguous(finding) {
+  if (finding.category === 'design' && finding.field === 'visual_style') {
+    return true;
+  }
+  if (finding.category === 'scope' && finding.field === 'subjective_quality') {
+    return true;
+  }
+  if (finding.category === 'budget' && finding.field === 'budget_constraint') {
+    return true;
+  }
+  if (
+    finding.category === 'timeline' &&
+    typeof finding.evidence === 'string' &&
+    VAGUE_TIMELINE_RE.test(finding.evidence)
+  ) {
+    return true;
+  }
+  if (finding.ruleId === 'project_type.website') {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Independently validate all extracted/classified findings and missing items
+ * before anything enters the confirmed project scope.
+ *
+ * @param {{
+ *   findings?: Array<object>,
+ *   missing?: Array<object>,
+ *   rawRequest?: string
+ * }} input
+ * @returns {{
+ *   acceptedConfirmed: Array<object>,
+ *   excludedItems: Array<object>,
+ *   rejectedFindings: Array<object>,
+ *   blockedFindings: Array<object>,
+ *   validationIssues: Array<{ findingId: string, code: string, message: string }>
+ * }}
+ */
+export function runAssumptionFirewall({
+  findings = [],
+  missing = [],
+  rawRequest = '',
+} = {}) {
+  const safeFindings = Array.isArray(findings) ? findings : [];
+  const safeMissing = Array.isArray(missing) ? missing : [];
+  const sourceText = typeof rawRequest === 'string' ? rawRequest : '';
+
+  const acceptedConfirmed = [];
+  const rejectedFindings = [];
+  const excludedItems = [];
+  const blockedFindings = [];
+  const validationIssues = [];
+
+  for (const finding of safeFindings) {
+    if (!finding || typeof finding !== 'object') {
+      continue;
+    }
+
+    const id = finding.id ?? 'unknown';
+
+    // Rule 9: Missing items must never enter confirmed scope.
+    if (finding.status === 'missing' || finding.disposition === 'unknown') {
+      if (finding.status === 'confirmed') {
+        validationIssues.push({
+          findingId: id,
+          code: 'MISSING_MARKED_CONFIRMED',
+          message: `Finding ${id} has unknown disposition and cannot be marked confirmed.`,
+        });
+      }
+      blockedFindings.push({
+        ...finding,
+        status: 'needs_review',
+        firewallStatus: 'blocked',
+        firewallReason: 'Missing or unknown-disposition item cannot enter confirmed scope.',
+      });
+      continue;
+    }
+
+    // Rules 2, 3, 4, 5: Independent evidence & offset verification.
+    if (!isValidEvidenceRange(finding, sourceText)) {
+      const reason =
+        'Evidence validation failed: evidence must be a non-empty exact substring at [start, end) in rawRequest.';
+      validationIssues.push({
+        findingId: id,
+        code: 'INVALID_EVIDENCE',
+        message: reason,
+      });
+      blockedFindings.push({
+        ...finding,
+        status: 'needs_review',
+        firewallStatus: 'blocked',
+        firewallReason: reason,
+        reason,
+      });
+      continue;
+    }
+
+    // Rules 11, 12: Contradictions and uninterpretable statements must stay in needs_review.
+    if (
+      finding.category === 'uninterpreted' ||
+      Boolean(finding.conflictId) ||
+      finding.status === 'needs_review'
+    ) {
+      if (finding.status === 'confirmed') {
+        validationIssues.push({
+          findingId: id,
+          code: 'UNSUPPORTED_CONFIRMATION',
+          message: `Finding ${id} is conflicted or uninterpretable and cannot enter confirmed scope.`,
+        });
+      }
+      blockedFindings.push({
+        ...finding,
+        status: 'needs_review',
+        firewallStatus: 'blocked_needs_review',
+        firewallReason:
+          finding.reason ||
+          'Contradictory or uninterpretable finding requires human review.',
+      });
+      continue;
+    }
+
+    // Rules 6, 7: Explicitly rejected items go only to exclusions, never confirmed scope.
+    if (finding.disposition === 'explicitly_rejected') {
+      const rejected = {
+        ...finding,
+        status: 'confirmed',
+        disposition: 'explicitly_rejected',
+      };
+      rejectedFindings.push(rejected);
+      excludedItems.push({
+        id: `excl-${rejectedFindings.length.toString().padStart(3, '0')}`,
+        field: rejected.field,
+        category: rejected.category,
+        value: rejected.value,
+        evidence: rejected.evidence,
+        start: rejected.start,
+        end: rejected.end,
+        clauseId: rejected.clauseId,
+        ruleId: rejected.ruleId,
+        sourceFindingIds: [rejected.id],
+        reason: rejected.reason || 'Explicitly rejected by the client.',
+      });
+      continue;
+    }
+
+    // Rules 8, 10: Conditional, uncertain, or subjective findings must stay unresolved.
+    if (
+      finding.disposition === 'conditional' ||
+      finding.disposition === 'uncertain' ||
+      finding.status === 'unclear' ||
+      isSubjectiveOrAmbiguous(finding)
+    ) {
+      if (finding.status === 'confirmed') {
+        validationIssues.push({
+          findingId: id,
+          code: 'AMBIGUOUS_MARKED_CONFIRMED',
+          message: `Finding ${id} ("${finding.evidence}") is conditional, uncertain, or subjective and cannot be confirmed.`,
+        });
+      }
+      blockedFindings.push({
+        ...finding,
+        status: 'unclear',
+        firewallStatus: 'blocked_unclear',
+        firewallReason:
+          finding.reason ||
+          'Conditional, uncertain, or subjective requirement cannot be treated as confirmed.',
+      });
+      continue;
+    }
+
+    // Rule 1: Only strictly validated requested + confirmed findings enter confirmed scope.
+    if (finding.status === 'confirmed' && finding.disposition === 'requested') {
+      acceptedConfirmed.push({
+        ...finding,
+        status: 'confirmed',
+        disposition: 'requested',
+      });
+      continue;
+    }
+
+    // Fail-safe catch-all: anything unrecognized is blocked to needs_review.
+    const fallbackReason = `Unsupported finding state (status=${finding.status}, disposition=${finding.disposition}) blocked by Assumption Firewall.`;
+    validationIssues.push({
+      findingId: id,
+      code: 'UNSUPPORTED_STATE',
+      message: fallbackReason,
+    });
+    blockedFindings.push({
+      ...finding,
+      status: 'needs_review',
+      firewallStatus: 'blocked',
+      firewallReason: fallbackReason,
+      reason: fallbackReason,
+    });
+  }
+
+  // Rule 9: Independently verify missing items never pose as confirmed.
+  for (const item of safeMissing) {
+    if (!item || typeof item !== 'object') {
+      continue;
+    }
+    if (item.status !== 'missing' || item.evidence !== null || item.value !== null) {
+      validationIssues.push({
+        findingId: item.id ?? 'missing-unknown',
+        code: 'INVALID_MISSING_ITEM',
+        message: 'Missing item must have status="missing", evidence=null, and value=null.',
+      });
+    }
+  }
+
+  return {
+    acceptedConfirmed,
+    excludedItems,
+    rejectedFindings,
+    blockedFindings,
+    validationIssues,
+  };
+}
