@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { analyzeRequest } from '../src/analysis/analyzeRequest.js';
 import { extractRequirements } from '../src/analysis/extractRequirements.js';
 
 const VALID_DISPOSITIONS = new Set([
@@ -351,4 +352,76 @@ test('payment provider configuration is extracted separately from general techno
       { field: 'payment_provider', value: 'PayPal', ruleId: 'payment.provider' },
     ]
   );
+});
+
+test('extracts about section, about page, and About Us section/page as requested feature with exact offsets', () => {
+  const phrases = [
+    ['Website with an about section.', 'about section'],
+    ['Add an about page.', 'about page'],
+    ['Include an About Us section.', 'About Us section'],
+    ['Include an about us page.', 'about us page'],
+  ];
+
+  for (const [rawRequest, expectedEvidence] of phrases) {
+    const findings = extractRequirements(rawRequest);
+    assertValidFindings(rawRequest, findings);
+
+    const about = findings.find((f) => f.field === 'about_section');
+    assert.ok(about, `Missing about_section for: ${rawRequest}`);
+    assert.equal(about.category, 'feature');
+    assert.equal(about.value, 'About Section');
+    assert.equal(about.disposition, 'requested');
+    assert.equal(about.evidence, expectedEvidence);
+    assert.equal(about.ruleId, 'feature.about_section');
+    assert.equal(about.clauseId, 'clause-1');
+    assert.equal(rawRequest.slice(about.start, about.end), expectedEvidence);
+  }
+});
+
+test('complete photography portfolio request confirms about section with zero needs_review findings and no fabricated copy', () => {
+  const rawRequest =
+    "I need a photography portfolio website with a gallery, about section and contact form. It should look premium. I'll provide all photographs. I need it within two weeks.";
+  const result = analyzeRequest(rawRequest);
+
+  assert.equal(result.validation.valid, true);
+  assert.equal(result.projectClassification.primaryType, 'portfolio');
+
+  // Zero Needs Review findings
+  const needsReview = result.findings.filter((f) => f.status === 'needs_review');
+  assert.deepEqual(needsReview, []);
+
+  // About section is confirmed with exact evidence, and no About copy/content was invented
+  const about = result.findings.find((f) => f.field === 'about_section');
+  assert.ok(about);
+  assert.equal(about.status, 'confirmed');
+  assert.equal(about.disposition, 'requested');
+  assert.equal(about.evidence, 'about section');
+  assert.equal(rawRequest.slice(about.start, about.end), 'about section');
+
+  assert.equal(
+    result.findings.some((f) => f.field === 'copy_content'),
+    false
+  );
+  assert.equal(
+    result.firewall.acceptedConfirmed.some((f) => f.field === 'about_section'),
+    true
+  );
+});
+
+test('unrelated mention of an about section does not imply an ecommerce feature or project type', () => {
+  const rawRequest = 'Website with an about section.';
+  const result = analyzeRequest(rawRequest);
+
+  assert.equal(result.projectClassification.primaryType, 'unknown');
+  assert.equal(
+    result.projectClassification.types.includes('ecommerce'),
+    false
+  );
+  assert.equal(
+    result.findings.some((f) =>
+      ['shopping_cart', 'checkout', 'product_catalog', 'online_payment'].includes(f.field)
+    ),
+    false
+  );
+  assert.equal(result.missing.length, 0);
 });

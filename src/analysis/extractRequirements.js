@@ -231,6 +231,13 @@ const EXTRACTION_RULES = [
     formatValue: () => 'Contact Form',
   },
   {
+    ruleId: 'feature.about_section',
+    category: 'feature',
+    field: 'about_section',
+    pattern: /\babout(?:\s+us)?\s+(?:section|page)\b/gi,
+    formatValue: () => 'About Section',
+  },
+  {
     ruleId: 'feature.online_payment',
     category: 'feature',
     field: 'online_payment',
