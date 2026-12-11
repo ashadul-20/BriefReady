@@ -54,8 +54,9 @@ test('RC Audit B: Physical e-commerce with Stripe extracts online_payment, payme
   );
   assert.deepEqual(
     res.missing.map((m) => m.field),
-    ['product_catalog', 'shipping_fulfilment', 'inventory_management']
+    ['shipping_fulfilment', 'inventory_management']
   );
+  assert.ok(res.questions.some((q) => q.field === 'product_catalog' && q.priority === 'medium'));
 });
 
 test('RC Audit C: Digital e-commerce classifies as ecommerce and omits shipping and inventory', () => {

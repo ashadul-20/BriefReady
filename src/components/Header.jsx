@@ -30,7 +30,7 @@ export function Header({
 
         <div className="flex flex-wrap items-center gap-2">
           <span className="hidden items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-600 sm:inline-flex">
-            Local-only · Zero assumptions
+            Evidence-linked · No silent assumptions
           </span>
 
           {hasAnalysis ? (
@@ -38,14 +38,14 @@ export function Header({
               <button
                 type="button"
                 onClick={onNewAnalysis}
-                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 sm:min-h-0 sm:py-1.5"
               >
                 New Analysis
               </button>
               <button
                 type="button"
                 onClick={onClearProject}
-                className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 transition hover:bg-rose-100 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                className="min-h-[44px] rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 transition hover:bg-rose-100 focus:outline-none focus:ring-2 focus:ring-rose-500 sm:min-h-0 sm:py-1.5"
               >
                 Clear Project
               </button>

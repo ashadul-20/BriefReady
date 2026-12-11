@@ -5,6 +5,16 @@ import {
   resolveImpactCategory,
 } from './impactPrioritizer.js';
 
+function formatFeaturePhraseForQuestion(value) {
+  return String(value ?? '').replace(/\b([A-Za-z0-9]+)\b/g, (word) => {
+    // Preserve all-uppercase acronyms (e.g. SMS, API, PDF, COD, OTP, UI, UX)
+    if (word.length >= 2 && word === word.toUpperCase() && /[A-Z]/.test(word)) {
+      return word;
+    }
+    return word.toLowerCase();
+  });
+}
+
 function buildMissingQuestion(item, primaryType) {
   switch (item.field) {
     case 'payment_provider':
@@ -27,7 +37,7 @@ function buildMissingQuestion(item, primaryType) {
         question:
           'How should the product catalog be organized (categories, product variants, and approximate item count)?',
         reason: item.reason,
-        impactCategory: 'core_functionality',
+        impactCategory: 'optional_scope',
       };
     case 'checkout_payment':
       return {
@@ -118,7 +128,7 @@ function buildMissingQuestion(item, primaryType) {
             ? 'How many pages or sections should the portfolio contain?'
             : 'How many pages or main sections should the website include?',
         reason: item.reason,
-        impactCategory: 'scope_deliverables',
+        impactCategory: 'optional_scope',
       };
     case 'content_volume':
       return {
@@ -137,7 +147,10 @@ function buildMissingQuestion(item, primaryType) {
     case 'contact_method':
       return {
         field: item.field,
-        question: 'How should visitors contact you (for example, a contact form, email link, or booking)?',
+        question:
+          primaryType === 'healthcare_website'
+            ? 'Which clinic contact details should be displayed (for example, phone number, email address, clinic address, or an inquiry form)?'
+            : 'How should visitors contact you (for example, a contact form, email link, or booking)?',
         reason: item.reason,
         impactCategory: 'core_functionality',
       };
@@ -189,6 +202,27 @@ function buildMissingQuestion(item, primaryType) {
         question: 'What database storage and deployment environment should the API use?',
         reason: item.reason,
         impactCategory: 'external_dependencies',
+      };
+    case 'booking_services':
+      return {
+        field: item.field,
+        question: 'Which bookable services, durations, and pricing tiers should be listed?',
+        reason: item.reason,
+        impactCategory: 'core_functionality',
+      };
+    case 'scheduling_rules':
+      return {
+        field: item.field,
+        question: 'What working hours, slot durations, and cancellation rules should apply?',
+        reason: item.reason,
+        impactCategory: 'deadline_scheduling',
+      };
+    case 'compliance_security':
+      return {
+        field: item.field,
+        question: 'Which patient data privacy, security, or regulatory compliance standards apply?',
+        reason: item.reason,
+        impactCategory: 'security_roles',
       };
     default:
       return {
@@ -250,7 +284,7 @@ function buildUnclearQuestion(finding) {
   if (finding.category === 'feature') {
     return {
       field: finding.field,
-      question: `Should ${finding.value.toLowerCase()} ("${finding.evidence}") be included in this phase or deferred?`,
+      question: `Should ${formatFeaturePhraseForQuestion(finding.value)} ("${finding.evidence}") be included in this phase or deferred?`,
       reason: finding.reason,
       impactCategory: resolveImpactCategory(finding),
     };
@@ -287,7 +321,37 @@ export function generateQuestions(
   const unclearFindings = safeFindings.filter((f) => f.status === 'unclear');
   const openMissing = safeMissing.filter((m) => m.status === 'missing');
 
-  if (unclearFindings.length === 0 && openMissing.length === 0) {
+  const loginFindings = safeFindings.filter(
+    (f) => f.field === 'user_authentication' && f.disposition === 'requested'
+  );
+  const rejectedRegistrationFindings = safeFindings.filter(
+    (f) => f.field === 'account_creation' && f.disposition === 'explicitly_rejected'
+  );
+  const needsProvisioningQuestion =
+    loginFindings.length > 0 && rejectedRegistrationFindings.length > 0;
+
+  const needsWebsiteOptionalQuestions =
+    ((primaryType === 'portfolio' && safeFindings.length > 0) ||
+      (primaryType === 'business_website' &&
+        safeFindings.some((f) => f.category === 'project_type'))) &&
+    (!safeFindings.some((f) => ['page_count', 'scope_size'].includes(f.field)) ||
+      !safeFindings.some((f) => ['domain', 'hosting'].includes(f.field)));
+
+  const needsEcommerceCatalogOptional =
+    primaryType === 'ecommerce' &&
+    safeFindings.length > 0 &&
+    !safeFindings.some((f) =>
+      ['product_catalog', 'product_categories', 'catalog_structure'].includes(f.field)
+    );
+
+  if (
+    unclearFindings.length === 0 &&
+    openMissing.length === 0 &&
+    !needsProvisioningQuestion &&
+    !needsWebsiteOptionalQuestions &&
+    !needsEcommerceCatalogOptional &&
+    !safeFindings.some((f) => f.status === 'needs_review' && Boolean(f.conflictId))
+  ) {
     return [];
   }
 
@@ -372,6 +436,152 @@ export function generateQuestions(
   for (const finding of unclearFindings) {
     const template = buildUnclearQuestion(finding);
     upsertQuestion(template.field, template, finding.id);
+  }
+
+  if (needsProvisioningQuestion) {
+    for (const loginFinding of loginFindings) {
+      upsertQuestion(
+        'account_provisioning',
+        {
+          question:
+            'Customer login is requested while self-registration is excluded—how will customer accounts be created or provisioned (for example, admin-created accounts, invitations, or imported users)?',
+          reason:
+            'Self-service registration was explicitly rejected while customer login remains in scope, so the account provisioning workflow must be clarified.',
+          impactCategory: 'security_roles',
+        },
+        loginFinding.id
+      );
+    }
+    for (const regFinding of rejectedRegistrationFindings) {
+      upsertQuestion('account_provisioning', {}, regFinding.id);
+    }
+  }
+
+  // Emit one neutral clarification question per unique unresolved conflictId.
+  const conflictsById = new Map();
+  for (const finding of safeFindings) {
+    if (finding.status === 'needs_review' && finding.conflictId) {
+      if (!conflictsById.has(finding.conflictId)) {
+        conflictsById.set(finding.conflictId, []);
+      }
+      conflictsById.get(finding.conflictId).push(finding);
+    }
+  }
+
+  for (const [conflictId, conflictItems] of conflictsById.entries()) {
+    const quotes = conflictItems
+      .map((item) => (typeof item.evidence === 'string' ? item.evidence.trim() : ''))
+      .filter(Boolean);
+    if (quotes.length < 2) {
+      continue;
+    }
+
+    const first = conflictItems[0];
+    const hasPermissionConflict = conflictItems.some(
+      (item) => Boolean(item.actor) || Boolean(item.permissionEffect)
+    );
+    const topicLabel = (first.object || first.field || first.category || 'this requirement')
+      .replace(/_/g, ' ')
+      .toLowerCase();
+
+    let questionText;
+    let impactCategory = 'scope_deliverables';
+    if (hasPermissionConflict) {
+      questionText = `We found two conflicting permission statements concerning ${topicLabel}: "${quotes[0]}" versus "${quotes[1]}". Which permission rule should apply?`;
+      impactCategory = 'security_roles';
+    } else if (first.category === 'timeline') {
+      questionText = `We found conflicting timeline statements (${quotes.map((q) => `"${q}"`).join(' vs ')}). Which target date or timeframe should guide delivery?`;
+      impactCategory = 'deadline_scheduling';
+    } else if (first.category === 'budget') {
+      questionText = `We found conflicting budget figures (${quotes.map((q) => `"${q}"`).join(' vs ')}). Which budget figure should we plan around?`;
+      impactCategory = 'payment';
+    } else {
+      questionText = `We found conflicting requirements regarding ${topicLabel}: ${quotes.map((q) => `"${q}"`).join(' versus ')}. Which requirement should apply?`;
+    }
+
+    for (const item of conflictItems) {
+      upsertQuestion(
+        `conflict_${conflictId}`,
+        {
+          question: questionText,
+          reason: `Unresolved contradiction (${conflictId}) requires explicit client clarification before either statement can enter confirmed scope.`,
+          impactCategory,
+        },
+        item.id
+      );
+    }
+  }
+
+  if (
+    (primaryType === 'portfolio' ||
+      (primaryType === 'business_website' &&
+        safeFindings.some((f) => f.category === 'project_type'))) &&
+    !missingByField.has('page_count') &&
+    !safeFindings.some((f) => ['page_count', 'scope_size'].includes(f.field))
+  ) {
+    const anchorFinding =
+      safeFindings.find((f) => f.category === 'project_type') ?? safeFindings[0] ?? null;
+    if (anchorFinding?.id) {
+      upsertQuestion(
+        'page_count',
+        {
+          question:
+            primaryType === 'portfolio'
+              ? 'How many pages or sections should the portfolio contain?'
+              : 'How many pages or main sections should the website include?',
+          reason:
+            'Optional planning clarification: helps estimate layout and navigation scope without delaying initial discovery.',
+          impactCategory: 'optional_scope',
+        },
+        anchorFinding.id
+      );
+    }
+  }
+
+  if (
+    primaryType === 'portfolio' &&
+    !missingByField.has('domain') &&
+    !missingByField.has('hosting') &&
+    !safeFindings.some((f) => ['domain', 'hosting'].includes(f.field))
+  ) {
+    const anchorFinding =
+      safeFindings.find((f) => f.category === 'project_type') ?? safeFindings[0] ?? null;
+    if (anchorFinding?.id) {
+      upsertQuestion(
+        'domain_hosting',
+        {
+          question: 'Who will manage domain ownership and hosting?',
+          reason:
+            'Optional planning detail: clarifies DNS access and deployment ownership without assuming developer responsibility.',
+          impactCategory: 'content_responsibilities',
+        },
+        anchorFinding.id
+      );
+    }
+  }
+
+  if (
+    primaryType === 'ecommerce' &&
+    !missingByField.has('product_catalog') &&
+    !safeFindings.some((f) =>
+      ['product_catalog', 'product_categories', 'catalog_structure'].includes(f.field)
+    )
+  ) {
+    const anchorFinding =
+      safeFindings.find((f) => f.category === 'project_type') ?? safeFindings[0] ?? null;
+    if (anchorFinding?.id) {
+      upsertQuestion(
+        'product_catalog',
+        {
+          question:
+            'How should the product catalog be organized (categories, product variants, and approximate item count)?',
+          reason:
+            'Optional planning clarification: helps estimate catalog taxonomy, filtering, and data entry scope without blocking initial requirements.',
+          impactCategory: 'optional_scope',
+        },
+        anchorFinding.id
+      );
+    }
   }
 
   const rawQuestions = Array.from(questionMap.values());

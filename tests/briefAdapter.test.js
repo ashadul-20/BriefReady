@@ -33,11 +33,21 @@ test('buildDashboardViewModel derives exact counts and groups from analyzeReques
   assert.equal(vm.counts.confirmed, 2);
   assert.equal(vm.counts.rejected, 1);
   assert.equal(vm.counts.unclear, 1);
-  assert.equal(vm.counts.missing, 4);
+  assert.equal(vm.counts.missing, 0);
   assert.equal(vm.groupedFindings.confirmed.length, 2);
   assert.equal(vm.groupedFindings.rejected.length, 1);
   assert.equal(vm.groupedFindings.unclear.length, 1);
-  assert.equal(vm.groupedFindings.missing.length, 4);
+  assert.equal(vm.groupedFindings.missing.length, 0);
+  assert.equal(
+    vm.counts.confirmed +
+      vm.counts.unclear +
+      vm.counts.missing +
+      vm.counts.needsReview +
+      vm.counts.rejected +
+      vm.counts.superseded +
+      vm.counts.deferred,
+    vm.counts.total
+  );
 });
 
 test('editBriefItem and resetBriefItem preserve evidence, status, and generated wording', () => {
@@ -96,8 +106,8 @@ test('export formatters produce clean brief, confirmed scope, questions, and unr
   assert.match(confirmedOnly, /Curated photo gallery/);
   assert.equal(confirmedOnly.includes('Client Exclusions'), false);
   assert.equal(confirmedOnly.includes('Excluded: Contact Form'), false);
-  assert.match(questionsText, /\[HIGH \| Impact 80\]/);
-  assert.match(checklistText, /- \[ \] \[MISSING\]/);
+  assert.match(questionsText, /\[MEDIUM \| Impact 60\]/);
+  assert.equal(checklistText.includes('- [ ] [UNCLEAR]'), true);
 });
 
 test('isValidStoredWorkspace safely rejects malformed or outdated payloads', () => {
@@ -114,4 +124,153 @@ test('isValidStoredWorkspace safely rejects malformed or outdated payloads', () 
     isValidStoredWorkspace({ version: 1, rawRequest: '', analysis: null }),
     true
   );
+});
+
+test('preserves and exports all evidenceReferences for merged capabilities', () => {
+  const analysis = analyzeRequest(
+    'Customers can purchase products and place orders online.'
+  );
+  const fullText = formatFullBriefText(analysis.generatedBrief);
+  const confirmedText = formatConfirmedScopeText(analysis.generatedBrief);
+
+  assert.match(fullText, /\(Evidence: "purchase products", "place orders online"\)/);
+  assert.match(confirmedText, /\(Evidence: "purchase products", "place orders online"\)/);
+});
+
+test('resolves unique confirmed replacement text for superseded brief items without mutating supersededBy', () => {
+  const mockBrief = {
+    id: 'brief-001',
+    title: 'Dental clinic website',
+    status: 'draft',
+    overview: 'Confirmed project type: Dental clinic website.',
+    sections: [
+      {
+        id: 'functional',
+        title: 'Functional Requirements',
+        items: [
+          {
+            id: 'brief-item-004',
+            text: 'Email confirmation after receptionist approval',
+            generatedText: 'Email confirmation after receptionist approval',
+            field: 'email_confirmation',
+            category: 'feature',
+            status: 'confirmed',
+            disposition: 'requested',
+            evidence:
+              'After the receptionist approves an appointment, the patient should receive an email confirmation.',
+            start: 147,
+            end: 240,
+            sourceFindingIds: ['ai-req-004'],
+            edited: false,
+          },
+        ],
+      },
+      {
+        id: 'superseded',
+        title: 'Superseded / Historical Decisions',
+        items: [
+          {
+            id: 'brief-item-012',
+            text: 'Appointment confirmations by SMS — Replaced by: later client revision',
+            generatedText:
+              'Appointment confirmations by SMS — Replaced by: later client revision',
+            field: 'sms_confirmation',
+            category: 'feature',
+            status: 'superseded',
+            disposition: 'superseded',
+            evidence:
+              'Earlier, we discussed sending appointment confirmations by SMS, but that decision has now been replaced',
+            reason: 'SMS confirmation decision was superseded by email confirmations.',
+            start: 752,
+            end: 855,
+            sourceFindingIds: ['ai-req-013'],
+            supersededBy: null,
+            edited: false,
+          },
+        ],
+      },
+    ],
+  };
+
+  const displaySections = getBriefDisplaySections(mockBrief);
+  const supersededSection = displaySections.find((s) => s.id === 'superseded');
+  assert.equal(supersededSection.items.length, 1);
+  assert.equal(
+    supersededSection.items[0].text,
+    'Appointment confirmations by SMS — Replaced by: Email confirmation after receptionist approval'
+  );
+  assert.equal(supersededSection.items[0].replacementTargetItemId, 'brief-item-004');
+  // Never fabricate or persist supersededBy on the underlying brief item
+  assert.equal(mockBrief.sections[1].items[0].supersededBy, null);
+
+  const exported = formatFullBriefText(mockBrief);
+  assert.match(
+    exported,
+    /Replaced by: Email confirmation after receptionist approval/
+  );
+});
+
+test('retains safe fallback when replacement match is missing or ambiguous', () => {
+  const ambiguousBrief = {
+    id: 'brief-002',
+    title: 'Clinic website',
+    status: 'draft',
+    overview: 'Overview',
+    sections: [
+      {
+        id: 'functional',
+        title: 'Functional Requirements',
+        items: [
+          {
+            id: 'brief-item-a',
+            text: 'Email confirmation for bookings',
+            generatedText: 'Email confirmation for bookings',
+            status: 'confirmed',
+            disposition: 'requested',
+            evidence: 'email confirmation for bookings',
+            sourceFindingIds: ['req-1'],
+            edited: false,
+          },
+          {
+            id: 'brief-item-b',
+            text: 'Email confirmation for cancellations',
+            generatedText: 'Email confirmation for cancellations',
+            status: 'confirmed',
+            disposition: 'requested',
+            evidence: 'email confirmation for cancellations',
+            sourceFindingIds: ['req-2'],
+            edited: false,
+          },
+        ],
+      },
+      {
+        id: 'superseded',
+        title: 'Superseded / Historical Decisions',
+        items: [
+          {
+            id: 'brief-item-s',
+            text: 'Appointment confirmations by SMS — Replaced by: later client revision',
+            generatedText:
+              'Appointment confirmations by SMS — Replaced by: later client revision',
+            status: 'superseded',
+            disposition: 'superseded',
+            evidence:
+              'Earlier, we discussed sending appointment confirmations by SMS, but that decision has now been replaced',
+            reason: 'Superseded by email confirmations.',
+            sourceFindingIds: ['req-3'],
+            supersededBy: null,
+            edited: false,
+          },
+        ],
+      },
+    ],
+  };
+
+  const displaySections = getBriefDisplaySections(ambiguousBrief);
+  const supersededSection = displaySections.find((s) => s.id === 'superseded');
+  assert.equal(
+    supersededSection.items[0].text,
+    'Appointment confirmations by SMS — Replaced by: later client revision'
+  );
+  assert.equal(supersededSection.items[0].replacementTargetItemId, undefined);
 });

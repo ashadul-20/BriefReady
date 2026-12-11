@@ -425,3 +425,362 @@ test('unrelated mention of an about section does not imply an ecommerce feature 
   );
   assert.equal(result.missing.length, 0);
 });
+
+test('recognises purchase and order-placement intent without classifying as needs_review or inventing payment methods', () => {
+  const rawRequest =
+    'I need an online store. The website should have a shopping cart where customers can purchase products.';
+  const result = analyzeRequest(rawRequest);
+
+  assert.equal(result.validation.valid, true);
+  assert.equal(result.projectClassification.primaryType, 'ecommerce');
+  assert.equal(
+    result.findings.some((f) => f.status === 'needs_review'),
+    false
+  );
+
+  const purchase = result.findings.find(
+    (f) => f.field === 'purchase_order_placement'
+  );
+  assert.ok(purchase);
+  assert.equal(purchase.status, 'confirmed');
+  assert.equal(purchase.disposition, 'requested');
+  assert.equal(purchase.evidence, 'purchase products');
+  assert.equal(rawRequest.slice(purchase.start, purchase.end), 'purchase products');
+
+  // Does not invent Stripe/Razorpay/online_payment, and surfaces missing payment clarification
+  assert.equal(
+    result.findings.some((f) =>
+      ['online_payment', 'payment_provider', 'payment_method'].includes(f.field)
+    ),
+    false
+  );
+  assert.ok(result.missing.some((m) => m.field === 'checkout_payment'));
+});
+
+test('purchase and order-placement variants confirm cleanly with exact evidence offsets', () => {
+  const cases = [
+    ['Customers can purchase products.', 'purchase products'],
+    ['Customers can buy products online.', 'buy products online'],
+    ['Users can place orders.', 'place orders'],
+    ['Customers can shop and purchase.', 'shop and purchase'],
+    ['Complete an order.', 'Complete an order'],
+    ['Order products online.', 'Order products online'],
+  ];
+
+  for (const [rawRequest, expectedEvidence] of cases) {
+    const result = analyzeRequest(rawRequest);
+    assert.equal(result.validation.valid, true);
+    assert.equal(
+      result.findings.some((f) => f.status === 'needs_review'),
+      false,
+      `Unexpected needs_review for: ${rawRequest}`
+    );
+
+    const purchase = result.findings.find(
+      (f) => f.field === 'purchase_order_placement'
+    );
+    assert.ok(purchase, `Missing purchase_order_placement for: ${rawRequest}`);
+    assert.equal(purchase.status, 'confirmed');
+    assert.equal(purchase.evidence, expectedEvidence);
+    assert.equal(rawRequest.slice(purchase.start, purchase.end), expectedEvidence);
+  }
+});
+
+test('Customers can add products to cart and purchase them extracts both shopping_cart and purchase_order_placement', () => {
+  const rawRequest = 'Customers can add products to cart and purchase them.';
+  const result = analyzeRequest(rawRequest);
+
+  assert.equal(
+    result.findings.some((f) => f.status === 'needs_review'),
+    false
+  );
+  const cart = result.findings.find((f) => f.field === 'shopping_cart');
+  const purchase = result.findings.find(
+    (f) => f.field === 'purchase_order_placement'
+  );
+
+  assert.ok(cart);
+  assert.equal(cart.status, 'confirmed');
+  assert.equal(cart.evidence, 'add products to cart');
+  assert.ok(purchase);
+  assert.equal(purchase.status, 'confirmed');
+  assert.equal(purchase.evidence, 'purchase them');
+});
+
+test('cash on delivery produces one canonical payment_method finding and addresses missing payment', () => {
+  const codRequest = 'Build an online store. Customers can pay using cash on delivery.';
+  const codResult = analyzeRequest(codRequest);
+
+  assert.equal(
+    codResult.findings.some((f) => f.status === 'needs_review'),
+    false
+  );
+  const codFindings = codResult.findings.filter((f) => f.category === 'payment');
+  assert.equal(codFindings.length, 1);
+  assert.equal(codFindings[0].field, 'payment_method');
+  assert.equal(codFindings[0].value, 'Cash on Delivery');
+  assert.equal(codFindings[0].status, 'confirmed');
+  assert.equal(codFindings[0].evidence, 'pay using cash on delivery');
+  assert.equal(
+    codRequest.slice(codFindings[0].start, codFindings[0].end),
+    'pay using cash on delivery'
+  );
+  assert.equal(
+    codResult.findings.some((f) => f.field === 'payment_acceptance'),
+    false
+  );
+  assert.equal(
+    codResult.findings.some((f) =>
+      ['online_payment', 'payment_provider'].includes(f.field)
+    ),
+    false
+  );
+  assert.equal(
+    codResult.missing.some((m) => ['checkout_payment', 'payment_provider'].includes(m.field)),
+    false
+  );
+
+  const razorpayRequest = 'Customers can pay online using Razorpay.';
+  const razorpayResult = analyzeRequest(razorpayRequest);
+
+  assert.ok(
+    razorpayResult.findings.some(
+      (f) =>
+        f.field === 'online_payment' &&
+        f.status === 'confirmed' &&
+        f.evidence === 'pay online'
+    )
+  );
+  assert.ok(
+    razorpayResult.findings.some(
+      (f) =>
+        f.field === 'payment_provider' &&
+        f.value === 'Razorpay' &&
+        f.status === 'confirmed' &&
+        f.evidence === 'Razorpay'
+    )
+  );
+});
+
+test('deduplicates repeated purchase/order placement capabilities while retaining all evidence references', () => {
+  const rawRequest =
+    'Customers can purchase products and place orders online. Add a shopping cart.';
+  const result = analyzeRequest(rawRequest);
+
+  const purchases = result.findings.filter(
+    (f) => f.field === 'purchase_order_placement'
+  );
+  assert.equal(purchases.length, 1);
+  assert.equal(purchases[0].status, 'confirmed');
+  assert.equal(purchases[0].evidence, 'purchase products');
+  assert.equal(purchases[0].evidenceReferences.length, 2);
+  assert.deepEqual(
+    purchases[0].evidenceReferences.map((r) => r.evidence),
+    ['purchase products', 'place orders online']
+  );
+  for (const ref of purchases[0].evidenceReferences) {
+    assert.equal(rawRequest.slice(ref.start, ref.end), ref.evidence);
+  }
+
+  // Distinct capability (shopping_cart) is NOT merged into purchase_order_placement
+  assert.ok(result.findings.some((f) => f.field === 'shopping_cart'));
+});
+
+test('contradictory positive and negative purchase requirements are never silently merged', () => {
+  const rawRequest = 'Customers can purchase products. Customers cannot purchase products.';
+  const result = analyzeRequest(rawRequest);
+
+  const purchases = result.findings.filter(
+    (f) => f.field === 'purchase_order_placement'
+  );
+  assert.equal(purchases.length, 2);
+  assert.equal(purchases[0].disposition, 'requested');
+  assert.equal(purchases[1].disposition, 'explicitly_rejected');
+  assert.equal(purchases[0].status, 'needs_review');
+  assert.equal(purchases[1].status, 'needs_review');
+  assert.ok(purchases[0].conflictId);
+  assert.equal(purchases[0].conflictId, purchases[1].conflictId);
+  assert.equal(result.firewall.acceptedConfirmed.length, 0);
+});
+
+test('extracts product browsing variants as confirmed Product Browsing without satisfying product_catalog', () => {
+  const cases = [
+    ['Customers can browse products.', 'browse products'],
+    ['Users can view available products.', 'view available products'],
+    ['Browse products by category.', 'Browse products by category'],
+    ['Explore the product catalogue.', 'Explore the product catalogue'],
+    ['Customers can view product details.', 'view product details'],
+    ['Browse items in the store.', 'Browse items in the store'],
+  ];
+
+  for (const [rawRequest, expectedEvidence] of cases) {
+    const result = analyzeRequest(rawRequest);
+    assert.equal(result.validation.valid, true);
+    assert.equal(
+      result.findings.some((f) => f.status === 'needs_review'),
+      false,
+      `Unexpected needs_review for: ${rawRequest}`
+    );
+
+    const browsing = result.findings.find((f) => f.field === 'product_browsing');
+    assert.ok(browsing, `Missing product_browsing for: ${rawRequest}`);
+    assert.equal(browsing.category, 'feature');
+    assert.equal(browsing.value, 'Product Browsing');
+    assert.equal(browsing.status, 'confirmed');
+    assert.equal(browsing.disposition, 'requested');
+    assert.equal(browsing.evidence, expectedEvidence);
+    assert.equal(rawRequest.slice(browsing.start, browsing.end), expectedEvidence);
+    assert.equal(
+      result.findings.some((f) => f.field === 'product_catalog'),
+      false
+    );
+  }
+});
+
+test('bug report: online store with product browsing and cash on delivery confirms all with missing product_catalog', () => {
+  const rawRequest =
+    'Build an online store. Customers can browse products and pay using cash on delivery.';
+  const result = analyzeRequest(rawRequest);
+
+  assert.equal(result.validation.valid, true);
+  assert.equal(result.projectClassification.primaryType, 'ecommerce');
+  assert.equal(
+    result.findings.some((f) => f.status === 'needs_review'),
+    false
+  );
+
+  assert.ok(
+    result.findings.some(
+      (f) =>
+        f.field === 'product_browsing' &&
+        f.status === 'confirmed' &&
+        f.evidence === 'browse products'
+    )
+  );
+  assert.ok(
+    result.findings.some(
+      (f) =>
+        f.field === 'payment_method' &&
+        f.value === 'Cash on Delivery' &&
+        f.status === 'confirmed'
+    )
+  );
+  assert.ok(result.questions.some((q) => q.field === 'product_catalog' && q.priority === 'medium'));
+});
+
+test('keeps product browsing separate from search and filtering and deduplicates equivalent browsing phrases', () => {
+  const searchReq = 'Customers can browse products and search for books.';
+  const searchRes = analyzeRequest(searchReq);
+
+  assert.ok(searchRes.findings.some((f) => f.field === 'product_browsing' && f.status === 'confirmed'));
+  assert.ok(searchRes.findings.some((f) => f.field === 'search' && f.status === 'confirmed'));
+
+  const filterReq =
+    'Customers can browse products, explore the product catalogue, and use filtering.';
+  const filterRes = analyzeRequest(filterReq);
+
+  const browsingFindings = filterRes.findings.filter(
+    (f) => f.field === 'product_browsing'
+  );
+  assert.equal(browsingFindings.length, 1);
+  assert.deepEqual(
+    browsingFindings[0].evidenceReferences.map((r) => r.evidence),
+    ['browse products', 'explore the product catalogue']
+  );
+  for (const ref of browsingFindings[0].evidenceReferences) {
+    assert.equal(filterReq.slice(ref.start, ref.end), ref.evidence);
+  }
+  assert.ok(filterRes.findings.some((f) => f.field === 'filtering' && f.status === 'confirmed'));
+});
+
+test('generic browsing mention does not establish an e-commerce project', () => {
+  const rawRequest = 'Users can browse the website.';
+  const result = analyzeRequest(rawRequest);
+
+  assert.equal(result.projectClassification.primaryType, 'unknown');
+  assert.equal(result.projectClassification.types.includes('ecommerce'), false);
+  assert.equal(
+    result.findings.some((f) => f.field === 'product_browsing'),
+    false
+  );
+});
+
+test('captures search objects cleanly without leaving orphaned needs_review words', () => {
+  const rawRequest = 'Customers can browse products and search for books.';
+  const result = analyzeRequest(rawRequest);
+
+  assert.equal(result.validation.valid, true);
+  assert.equal(
+    result.findings.some((f) => f.status === 'needs_review'),
+    false
+  );
+
+  const browsing = result.findings.find((f) => f.field === 'product_browsing');
+  const search = result.findings.find((f) => f.field === 'search');
+  assert.equal(browsing.status, 'confirmed');
+  assert.equal(browsing.evidence, 'browse products');
+  assert.equal(search.status, 'confirmed');
+  assert.equal(search.evidence, 'search for books');
+  assert.equal(rawRequest.slice(search.start, search.end), 'search for books');
+});
+
+test('standalone search for/by phrases preserve exact evidence and stay separate from filtering and catalog', () => {
+  const variants = [
+    ['Search for products.', 'Search for products'],
+    ['Search by title.', 'Search by title'],
+    ['Search by category.', 'Search by category'],
+    ['Search by name.', 'Search by name'],
+    ['Search by keyword.', 'Search by keyword'],
+    ['Search for books by title.', 'Search for books by title'],
+  ];
+
+  for (const [rawRequest, expectedEvidence] of variants) {
+    const result = analyzeRequest(rawRequest);
+    assert.equal(
+      result.findings.some((f) => f.status === 'needs_review'),
+      false,
+      `Unexpected needs_review for: ${rawRequest}`
+    );
+    const search = result.findings.find((f) => f.field === 'search');
+    assert.ok(search, `Missing search for: ${rawRequest}`);
+    assert.equal(search.status, 'confirmed');
+    assert.equal(search.evidence, expectedEvidence);
+    assert.equal(rawRequest.slice(search.start, search.end), expectedEvidence);
+  }
+
+  const combined =
+    'Build an online store with product catalog, browse products, search by title, and filtering.';
+  const combinedRes = analyzeRequest(combined);
+  assert.ok(combinedRes.findings.some((f) => f.field === 'product_catalog' && f.status === 'confirmed'));
+  assert.ok(combinedRes.findings.some((f) => f.field === 'product_browsing' && f.status === 'confirmed'));
+  assert.ok(combinedRes.findings.some((f) => f.field === 'search' && f.evidence === 'search by title'));
+  assert.ok(combinedRes.findings.some((f) => f.field === 'filtering' && f.status === 'confirmed'));
+});
+
+test('preserves negation, conditional wording, and evidenceReferences for search rules', () => {
+  const rejected = analyzeRequest("We don't need search for books.");
+  const rejectedSearch = rejected.findings.find((f) => f.field === 'search');
+  assert.equal(rejectedSearch.disposition, 'explicitly_rejected');
+  assert.equal(rejectedSearch.status, 'confirmed');
+  assert.equal(rejectedSearch.evidence, 'search for books');
+
+  const conditional = analyzeRequest('Maybe add search by keyword.');
+  const conditionalSearch = conditional.findings.find((f) => f.field === 'search');
+  assert.equal(conditionalSearch.disposition, 'conditional');
+  assert.equal(conditionalSearch.status, 'unclear');
+  assert.equal(conditionalSearch.evidence, 'search by keyword');
+
+  const multi = analyzeRequest('Customers can search for books and search by title.');
+  const multiSearch = multi.findings.filter((f) => f.field === 'search');
+  assert.equal(multiSearch.length, 1);
+  assert.deepEqual(
+    multiSearch[0].evidenceReferences.map((r) => r.evidence),
+    ['search for books', 'search by title']
+  );
+  for (const ref of multiSearch[0].evidenceReferences) {
+    assert.equal(
+      'Customers can search for books and search by title.'.slice(ref.start, ref.end),
+      ref.evidence
+    );
+  }
+});

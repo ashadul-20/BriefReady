@@ -36,8 +36,19 @@ test('portfolio request does not receive ecommerce or payment-related questions'
   assertMissingContract(missing);
 
   const fields = missing.map((m) => m.field);
-  assert.deepEqual(fields, ['page_count', 'content_volume', 'domain', 'hosting']);
+  assert.deepEqual(fields, []);
+  assert.equal(fields.includes('content_volume'), false);
+  assert.equal(fields.includes('domain'), false);
+  assert.equal(fields.includes('hosting'), false);
   assert.equal(fields.includes('product_catalog'), false);
+
+  const complexPortfolio = runPipeline(
+    'I need a multi-page photography portfolio website with case studies.'
+  );
+  assert.equal(
+    complexPortfolio.missing.some((m) => m.field === 'page_count'),
+    true
+  );
   assert.equal(fields.includes('checkout_payment'), false);
   assert.equal(fields.includes('payment_provider'), false);
   assert.equal(fields.includes('shipping_fulfilment'), false);
@@ -51,7 +62,7 @@ test('ecommerce with unspecified product type marks product_nature as missing an
   assertMissingContract(missing);
 
   const fields = missing.map((m) => m.field);
-  assert.deepEqual(fields, ['product_nature', 'product_catalog', 'checkout_payment']);
+  assert.deepEqual(fields, ['product_nature', 'checkout_payment']);
   assert.equal(fields.includes('shipping_fulfilment'), false);
   assert.equal(fields.includes('inventory_management'), false);
 });
@@ -68,7 +79,7 @@ test('digital-products ecommerce store satisfies product_nature and does not mar
   assert.equal(fields.includes('product_nature'), false);
   assert.equal(fields.includes('shipping_fulfilment'), false);
   assert.equal(fields.includes('inventory_management'), false);
-  assert.deepEqual(fields, ['product_catalog', 'checkout_payment']);
+  assert.deepEqual(fields, ['checkout_payment']);
 });
 
 test('physical-products ecommerce store evaluates shipping and inventory separately when relevant', () => {
@@ -82,7 +93,6 @@ test('physical-products ecommerce store evaluates shipping and inventory separat
   const fields = missing.map((m) => m.field);
   assert.equal(fields.includes('product_nature'), false);
   assert.deepEqual(fields, [
-    'product_catalog',
     'checkout_payment',
     'shipping_fulfilment',
     'inventory_management',
@@ -218,7 +228,7 @@ test('multiple project types combine and deduplicate relevant missing fields', (
   // target_platforms was explicitly answered by iOS and Android
   assert.equal(fields.includes('target_platforms'), false);
   // Both ecommerce and mobile_app fields appear without duplicates
-  assert.ok(fields.includes('product_catalog'));
+  assert.ok(fields.includes('checkout_payment'));
   assert.ok(fields.includes('backend_api'));
   assert.ok(fields.includes('user_authentication'));
   assert.equal(new Set(fields).size, fields.length);

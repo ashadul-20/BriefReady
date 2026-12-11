@@ -3,6 +3,12 @@ const PAYMENT_PROVIDER_RE = /^(?:Stripe|PayPal|Razorpay|Square|Braintree|Adyen|P
 const DATA_TECH_RE = /^(?:PostgreSQL|MySQL|MongoDB|SQLite|Supabase|Firebase|REST API|GraphQL|HubSpot|Salesforce)$/i;
 const BACKEND_TECH_RE = /^(?:Node\.js|Express|Python|Django|Flask|FastAPI|Ruby on Rails|PHP|Laravel|Firebase|Supabase|REST API|GraphQL|AWS|Docker)$/i;
 
+const PHYSICAL_GOODS_EVIDENCE_RE =
+  /\b(?:physical\s+(?:products?|goods|items|merchandise)|shipped\s+goods|parcels?|ceramic\s+mugs?|mugs?|ceramics?|printed\s+(?:books?|textbooks?|study\s+guides?)|textbooks?|books?|clothing|apparel|t-?shirts?|shirts?|shoes?|footwear|furniture|hardware|electronics|appliances?|gadgets?|laptops?|phones?|accessories|jewelry|jewellery|handmade\s+(?:goods|items|crafts?|products?|mugs?))\b/i;
+
+const EXPLICIT_SHIPPING_EVIDENCE_RE =
+  /\b(?:ship(?:ping|ped)?\s+(?:only\s+)?(?:within|across|in|to)|deliver(?:y|ing)?\s+(?:only\s+)?(?:within|across|in|to)|shipping|fulfil+ment|local\s+delivery|domestic\s+shipping)\b/i;
+
 function isPhysicalProductsContext(findings) {
   return (
     findings.some(
@@ -11,11 +17,65 @@ function isPhysicalProductsContext(findings) {
         f.value === 'Physical Products' &&
         f.disposition !== 'explicitly_rejected'
     ) ||
-    hasEvidenceMatching(
-      findings,
-      /\b(?:physical\s+(?:products?|goods|items|merchandise)|shipped\s+goods|parcels)\b/i
+    findings.some(
+      (f) =>
+        f.disposition !== 'explicitly_rejected' &&
+        f.disposition !== 'deferred' &&
+        typeof f.evidence === 'string' &&
+        PHYSICAL_GOODS_EVIDENCE_RE.test(f.evidence)
+    ) ||
+    findings.some(
+      (f) =>
+        f.disposition !== 'explicitly_rejected' &&
+        f.disposition !== 'deferred' &&
+        /shipping/i.test(f.field ?? '') &&
+        typeof f.evidence === 'string' &&
+        EXPLICIT_SHIPPING_EVIDENCE_RE.test(f.evidence)
     )
   );
+}
+
+function hasBrowserOrWebPlatform(findings) {
+  return (
+    hasAnyField(findings, [
+      'browser_compatibility',
+      'supported_browsers',
+      'desktop_and_mobile_browsers',
+      'platforms',
+      'target_platforms',
+    ]) ||
+    hasEvidenceMatching(
+      findings,
+      /\b(?:desktop\s+(?:and|or)\s+mobile\s+browsers?|mobile\s+browsers?|web\s+browsers?|browser\s+support|modern\s+browsers?|responsive)\b/i
+    ) ||
+    findings.some(
+      (f) =>
+        f.disposition === 'explicitly_rejected' &&
+        (/\bmobile\s+app/i.test(f.evidence ?? '') || /mobile_app|native_app/i.test(f.field ?? ''))
+    )
+  );
+}
+
+function isConferenceOrEventOnlyContext(findings, projectClassification) {
+  const hay = [
+    ...(Array.isArray(projectClassification?.evidence)
+      ? projectClassification.evidence.map((e) => e?.evidence ?? '')
+      : []),
+    ...findings
+      .filter((f) => f.disposition !== 'explicitly_rejected' && f.disposition !== 'deferred')
+      .map((f) => `${f.value ?? ''} ${f.evidence ?? ''}`),
+  ].join(' ');
+
+  const isEventConference =
+    /\b(?:conference|summit|seminar|symposium|one[- ]day\s+event|event\s+registration|attendee\s+registration)\b/i.test(
+      hay
+    );
+  const hasAppointmentSlotWorkflow =
+    /\b(?:appointments?|time\s+slots?|slot\s+duration|repair|salon|clinic|book\s+(?:a\s+)?(?:slot|table|session))\b/i.test(
+      hay
+    ) || hasAnyField(findings, ['time_slots', 'slot_blocking', 'availability_rules', 'appointment_booking']);
+
+  return isEventConference && !hasAppointmentSlotWorkflow;
 }
 
 function isDigitalProductsContext(findings) {
@@ -41,9 +101,9 @@ function hasAnyField(findings, fields) {
   return findings.some((f) => fields.includes(f.field));
 }
 
-function hasActiveField(findings, fields) {
+function hasRequestedField(findings, fields) {
   return findings.some(
-    (f) => fields.includes(f.field) && f.disposition !== 'explicitly_rejected'
+    (f) => fields.includes(f.field) && f.disposition === 'requested'
   );
 }
 
@@ -59,35 +119,162 @@ function hasEvidenceMatching(findings, regex) {
   );
 }
 
+function hasActiveOrUnclearPayment(findings) {
+  return findings.some(
+    (f) =>
+      f.disposition !== 'explicitly_rejected' &&
+      f.disposition !== 'superseded' &&
+      ([
+        'checkout',
+        'online_payment',
+        'payment_acceptance',
+        'payment_method',
+        'payment_provider',
+        'cash_on_delivery',
+        'in_person_payment',
+        'pay_at_clinic',
+        'pay_at_venue',
+        'pay_after_service',
+        'pay_after_repair',
+        'payment_after_service',
+        'payment_after_service_completion',
+        'pay_technician',
+        'cash_payment',
+      ].includes(f.field) ||
+        f.category === 'payment')
+  );
+}
+
+const IN_PERSON_ARRANGEMENT_RE =
+  /\b(?:at\s+(?:the\s+)?(?:venue|clinic|restaurant)|after\s+(?:repair|service|completion)|pay\s+(?:the\s+)?technician|in[- ]person|cash\s+on\s+delivery|\bcod\b|institute\s+office|pay\s+(?:at\s+)?office)\b/i;
+
+function requiresOnlinePaymentProvider(findings) {
+  const hasProviderAlready =
+    hasAnyField(findings, ['payment_provider']) ||
+    hasTechMatching(findings, PAYMENT_PROVIDER_RE);
+  if (hasProviderAlready) {
+    return false;
+  }
+
+  // Never ask payment_provider if online payment itself is excluded without another active online gateway request
+  const hasConfirmedOnlineGatewayRequest = findings.some(
+    (f) =>
+      f.disposition === 'requested' &&
+      (['online_payment', 'payment_gateway', 'checkout'].includes(f.field) ||
+        /\b(?:online\s+(?:card\s+)?payment|payment\s+gateway|online\s+checkout)\b/i.test(
+          `${f.value ?? ''} ${f.evidence ?? ''}`
+        )) &&
+      !IN_PERSON_ARRANGEMENT_RE.test(`${f.value ?? ''} ${f.evidence ?? ''}`)
+  );
+
+  if (!hasConfirmedOnlineGatewayRequest) {
+    return false;
+  }
+
+  const hasRejectedOnlinePayment = findings.some(
+    (f) =>
+      (f.disposition === 'explicitly_rejected' || f.disposition === 'superseded') &&
+      (['online_payment', 'online_card_payments', 'payment_gateway', 'checkout'].includes(
+        f.field
+      ) ||
+        /\b(?:online\s+(?:card\s+)?payment|payment\s+gateway|online\s+checkout)\b/i.test(
+          `${f.value ?? ''} ${f.evidence ?? ''}`
+        ))
+  );
+  if (hasRejectedOnlinePayment) {
+    return false;
+  }
+
+  return true;
+}
+
 const MISSING_RULES_BY_TYPE = {
   portfolio: [
     {
       field: 'page_count',
       category: 'scope',
+      isApplicable: (findings, projectClassification) => {
+        const complexRe =
+          /\b(?:multi[- ]?page|multiple\s+pages|several\s+pages|complex\s+structure|custom\s+(?:pages?|sections?)|case\s+studies|blog|store|shop|client\s+portal)\b/i;
+        return (
+          findings.some(
+            (f) =>
+              f.disposition !== 'explicitly_rejected' &&
+              f.disposition !== 'superseded' &&
+              complexRe.test(f.evidence ?? '')
+          ) ||
+          (Array.isArray(projectClassification?.evidence) &&
+            projectClassification.evidence.some((e) => complexRe.test(e?.evidence ?? '')))
+        );
+      },
       isAddressed: (findings) => hasAnyField(findings, ['page_count', 'scope_size']),
-      reason: 'Number of pages or sections was not specified, which determines layout and navigation scope.',
+      reason: 'Multi-page or custom section structure was requested without specifying the number of pages.',
     },
+  ],
+
+  restaurant_website: [
     {
-      field: 'content_volume',
-      category: 'scope',
-      isAddressed: (findings) => hasAnyField(findings, ['content_volume']),
-      reason: 'Expected number of photographs or projects was not specified, which affects gallery performance and asset prep.',
-    },
-    {
-      field: 'domain',
-      category: 'responsibility',
+      field: 'contact_method',
+      category: 'feature',
       isAddressed: (findings) =>
-        hasAnyField(findings, ['domain']) || hasEvidenceMatching(findings, /\bdomain\b/i),
-      reason: 'Domain ownership and DNS setup responsibility were not specified.',
+        hasAnyField(findings, [
+          'contact_form',
+          'contact_phone',
+          'contact_details',
+          'booking',
+          'table_reservations',
+          'table_booking',
+          'reservation_booking',
+          'appointment_booking',
+          'online_booking',
+          'repair_booking',
+          'service_booking',
+          'confirmation_emails',
+          'registration',
+          'event_registration',
+          'visitor_registration',
+          'enquiries',
+        ]) ||
+        hasEvidenceMatching(
+          findings,
+          /\b(?:table\s+(?:booking|reservations?)|book\s+(?:a\s+)?table|contact\s+form|appointment\s+booking|online\s+(?:appointment\s+)?booking|register\s+online|event\s+registration)\b/i
+        ),
+      reason: 'Customer contact or table-reservation method was not specified.',
     },
     {
-      field: 'hosting',
-      category: 'responsibility',
+      field: 'content_ownership',
+      category: 'content_assets',
       isAddressed: (findings) =>
-        hasAnyField(findings, ['hosting']) ||
-        hasTechMatching(findings, HOSTING_TECH_RE) ||
-        hasEvidenceMatching(findings, /\bhost(?:ing)?\b/i),
-      reason: 'Hosting responsibility was not specified, which affects deployment and ongoing maintenance.',
+        findings.some(
+          (f) =>
+            (f.category === 'content_assets' ||
+              f.category === 'responsibility' ||
+              f.field === 'client_responsibility' ||
+              f.field === 'vendor_responsibility' ||
+              f.field === 'content_writing') &&
+            !/\b(?:domain|hosting)\b/i.test(f.field ?? '')
+        ),
+      reason: 'Content, photography, and menu copy ownership were not specified.',
+    },
+    {
+      field: 'checkout_payment',
+      category: 'payment',
+      isAddressed: (findings) =>
+        hasActiveOrUnclearPayment(findings) ||
+        hasEvidenceMatching(
+          findings,
+          /\b(?:pay\s+(?:at\s+(?:the\s+)?(?:restaurant|venue|clinic)|in\s+person)|in[- ]person\s+payment)\b/i
+        ) ||
+        findings.some(
+          (f) => f.field === 'online_payment' && f.disposition === 'explicitly_rejected'
+        ),
+      reason: 'Payment collection method (in-person vs online) was not specified.',
+    },
+    {
+      field: 'target_platforms',
+      category: 'technology',
+      isAddressed: (findings) => hasBrowserOrWebPlatform(findings),
+      reason: 'Target web or mobile browser platforms were not specified.',
     },
   ],
 
@@ -104,19 +291,27 @@ const MISSING_RULES_BY_TYPE = {
     {
       field: 'product_catalog',
       category: 'feature',
+      isApplicable: (findings) =>
+        findings.some(
+          (f) =>
+            f.disposition === 'requested' &&
+            /\b(?:product\s+categories|variants|sizes?\s+and\s+colou?rs?|sku\s+structure|catalog\s+structure)\b/i.test(
+              f.evidence ?? ''
+            )
+        ),
       isAddressed: (findings) => hasAnyField(findings, ['product_catalog']),
       reason: 'Product catalog structure (categories, variants, and item details) was not specified.',
     },
     {
       field: 'checkout_payment',
       category: 'feature',
-      isAddressed: (findings) => hasAnyField(findings, ['checkout', 'online_payment']),
+      isAddressed: (findings) => hasActiveOrUnclearPayment(findings),
       reason: 'Checkout flow and payment acceptance requirements were not specified.',
     },
     {
       field: 'payment_provider',
       category: 'payment',
-      isApplicable: (findings) => hasActiveField(findings, ['online_payment', 'checkout']),
+      isApplicable: (findings) => requiresOnlinePaymentProvider(findings),
       isAddressed: (findings) =>
         hasAnyField(findings, ['payment_provider']) ||
         hasTechMatching(findings, PAYMENT_PROVIDER_RE),
@@ -127,8 +322,12 @@ const MISSING_RULES_BY_TYPE = {
       category: 'feature',
       isApplicable: (findings) => isPhysicalProductsContext(findings),
       isAddressed: (findings) =>
-        hasAnyField(findings, ['shipping_fulfilment']) ||
-        hasEvidenceMatching(findings, /\b(?:shipping|fulfil+ment|digital\s+downloads?)\b/i),
+        findings.some(
+          (f) =>
+            f.disposition === 'requested' &&
+            (/shipping|delivery/i.test(f.field ?? '') ||
+              EXPLICIT_SHIPPING_EVIDENCE_RE.test(f.evidence ?? ''))
+        ),
       reason: 'Shipping and physical fulfillment rules were not specified for physical products.',
     },
     {
@@ -136,7 +335,17 @@ const MISSING_RULES_BY_TYPE = {
       category: 'feature',
       isApplicable: (findings) => isInventoryRelevantContext(findings),
       isAddressed: (findings) =>
-        hasAnyField(findings, ['inventory_management', 'admin_dashboard']),
+        hasAnyField(findings, [
+          'inventory_management',
+          'manage_inventory',
+          'admin_dashboard',
+          'stock_updates',
+        ]) ||
+        findings.some(
+          (f) =>
+            f.disposition !== 'explicitly_rejected' &&
+            /\binventory\b/i.test(`${f.object ?? ''} ${f.value ?? ''}`)
+        ),
       reason: 'Inventory tracking and stock management needs were not specified for physical/stocked items.',
     },
   ],
@@ -146,24 +355,34 @@ const MISSING_RULES_BY_TYPE = {
       field: 'data_sources',
       category: 'constraint',
       isAddressed: (findings) =>
-        hasAnyField(findings, ['dependency']) ||
+        hasAnyField(findings, ['dependency', 'data_import', 'data_sources']) ||
         hasTechMatching(findings, DATA_TECH_RE) ||
-        hasEvidenceMatching(findings, /\bdata\s+sources?\b/i),
+        hasEvidenceMatching(findings, /\b(?:data\s+sources?|excel|csv)\b/i),
       reason: 'Data sources or integrations feeding the dashboard were not specified.',
     },
     {
       field: 'required_metrics',
       category: 'feature',
       isAddressed: (findings) =>
-        hasAnyField(findings, ['required_metrics']) ||
-        hasEvidenceMatching(findings, /\b(?:kpis?|metrics\s+for|charts?|graphs?)\b/i),
+        hasAnyField(findings, [
+          'required_metrics',
+          'weekly_reports',
+          'sales_reports',
+          'low_stock_alerts',
+          'product_availability',
+        ]) ||
+        hasEvidenceMatching(
+          findings,
+          /\b(?:kpis?|metrics\s+for|charts?|graphs?|sales\s+reports?|low[- ]stock\s+alerts?)\b/i
+        ),
       reason: 'Specific KPIs, metrics, or visualizations to display on the dashboard were not specified.',
     },
     {
       field: 'roles_permissions',
       category: 'feature',
       isAddressed: (findings) =>
-        hasAnyField(findings, ['roles_permissions']) ||
+        hasAnyField(findings, ['roles_permissions', 'role_permission_restriction']) ||
+        findings.some((f) => Boolean(f.actor)) ||
         findings.some(
           (f) => f.field === 'user_authentication' && f.disposition === 'explicitly_rejected'
         ),
@@ -183,6 +402,7 @@ const MISSING_RULES_BY_TYPE = {
       category: 'technology',
       isAddressed: (findings) =>
         hasTechMatching(findings, /^(?:iOS|Android)$/i) ||
+        hasBrowserOrWebPlatform(findings) ||
         hasEvidenceMatching(findings, /\b(?:ios|android|cross[- ]platform)\b/i),
       reason: 'Target mobile platforms (iOS, Android, or both) were not specified.',
     },
@@ -213,8 +433,22 @@ const MISSING_RULES_BY_TYPE = {
     {
       field: 'page_count',
       category: 'scope',
+      isApplicable: (findings, projectClassification) => {
+        const complexRe =
+          /\b(?:multi[- ]?page|multiple\s+pages|several\s+pages|complex\s+structure|custom\s+(?:pages?|sections?))\b/i;
+        return (
+          findings.some(
+            (f) =>
+              f.disposition !== 'explicitly_rejected' &&
+              f.disposition !== 'superseded' &&
+              complexRe.test(f.evidence ?? '')
+          ) ||
+          (Array.isArray(projectClassification?.evidence) &&
+            projectClassification.evidence.some((e) => complexRe.test(e?.evidence ?? '')))
+        );
+      },
       isAddressed: (findings) => hasAnyField(findings, ['page_count', 'scope_size']),
-      reason: 'Page list or scope size was not specified.',
+      reason: 'Multi-page structure was requested without specifying the page count.',
     },
     {
       field: 'content_ownership',
@@ -231,7 +465,31 @@ const MISSING_RULES_BY_TYPE = {
     {
       field: 'contact_method',
       category: 'feature',
-      isAddressed: (findings) => hasAnyField(findings, ['contact_form', 'booking']),
+      isAddressed: (findings) =>
+        hasAnyField(findings, [
+          'contact_form',
+          'booking',
+          'appointment_booking',
+          'online_booking',
+          'repair_booking',
+          'service_booking',
+          'confirmation_emails',
+          'registration',
+          'event_registration',
+          'visitor_registration',
+          'attendee_registration',
+          'online_registration',
+          'live_chat',
+          'guest_enquiries',
+          'enquiries',
+        ]) ||
+        findings.some(
+          (f) =>
+            f.disposition !== 'explicitly_rejected' &&
+            /\b(?:online\s+(?:appointment\s+)?booking|book\s+(?:an?\s+)?(?:appointment|repair|service)|online\s+registration|event\s+registration|register\s+online)\b/i.test(
+              f.evidence ?? ''
+            )
+        ),
       reason: 'Preferred customer contact method (e.g., contact form or booking) was not specified.',
     },
     {
@@ -256,7 +514,11 @@ const MISSING_RULES_BY_TYPE = {
     {
       field: 'roles_permissions',
       category: 'feature',
-      isAddressed: (findings) => hasAnyField(findings, ['roles_permissions']),
+      isAddressed: (findings) =>
+        hasAnyField(findings, ['roles_permissions', 'role_permission_restriction']) ||
+        findings.some(
+          (f) => Boolean(f.actor) || Boolean(f.permissionEffect) || f.allowed === false
+        ),
       reason: 'User roles and permission levels were not specified.',
     },
     {
@@ -264,7 +526,14 @@ const MISSING_RULES_BY_TYPE = {
       category: 'project_description',
       isAddressed: (findings) =>
         findings.some((f) => f.category === 'project_description') ||
-        hasAnyField(findings, ['booking']),
+        hasAnyField(findings, ['booking']) ||
+        findings.filter(
+          (f) =>
+            f.category === 'feature' &&
+            f.disposition === 'requested' &&
+            f.allowed !== false &&
+            (Boolean(f.action) || Boolean(f.object))
+        ).length >= 2,
       reason: 'Primary user workflows and core actions were not clearly described.',
     },
     {
@@ -279,6 +548,269 @@ const MISSING_RULES_BY_TYPE = {
       isAddressed: (findings) =>
         hasAnyField(findings, ['dependency']) || hasTechMatching(findings, DATA_TECH_RE),
       reason: 'Data storage and external integration requirements were not specified.',
+    },
+  ],
+
+  booking_platform: [
+    {
+      field: 'booking_services',
+      category: 'feature',
+      isApplicable: (findings, projectClassification) =>
+        !projectClassification?.types?.some(
+          (t) => t === 'restaurant_website' || t === 'healthcare_website'
+        ) && !isConferenceOrEventOnlyContext(findings, projectClassification),
+      isAddressed: (findings) =>
+        hasAnyField(findings, ['service_selection', 'services', 'repair_booking', 'appointment_booking']) ||
+        hasEvidenceMatching(findings, /\b(?:services?|appointment\s+types?|treatments?|sessions?|repairs?)\b/i),
+      reason: 'Available services, durations, and appointment types were not specified.',
+    },
+    {
+      field: 'scheduling_rules',
+      category: 'scope',
+      isApplicable: (findings, projectClassification) =>
+        !projectClassification?.types?.some(
+          (t) => t === 'restaurant_website' || t === 'healthcare_website'
+        ) && !isConferenceOrEventOnlyContext(findings, projectClassification),
+      isAddressed: (findings) =>
+        hasAnyField(findings, ['time_slots', 'slot_blocking', 'availability_rules']),
+      reason: 'Working hours, time slot availability, and buffer or cancellation rules were not specified.',
+    },
+    {
+      field: 'roles_permissions',
+      category: 'feature',
+      isAddressed: (findings) =>
+        hasAnyField(findings, ['roles_permissions', 'role_permission_restriction']) ||
+        findings.some((f) => Boolean(f.actor)),
+      reason: 'Staff and admin booking management permissions were not specified.',
+    },
+    {
+      field: 'checkout_payment',
+      category: 'payment',
+      isAddressed: (findings) =>
+        hasActiveOrUnclearPayment(findings) ||
+        findings.some(
+          (f) => f.field === 'online_payment' && f.disposition === 'explicitly_rejected'
+        ),
+      reason: 'Whether customers pay in person or online during booking was not specified.',
+    },
+    {
+      field: 'payment_provider',
+      category: 'payment',
+      isApplicable: (findings) => requiresOnlinePaymentProvider(findings),
+      isAddressed: (findings) =>
+        hasAnyField(findings, ['payment_provider']) ||
+        hasTechMatching(findings, PAYMENT_PROVIDER_RE),
+      reason: 'Online payment was requested for bookings, but no payment provider was specified.',
+    },
+  ],
+
+  marketplace: [
+    {
+      field: 'roles_permissions',
+      category: 'feature',
+      isAddressed: (findings) =>
+        hasAnyField(findings, ['roles_permissions', 'role_permission_restriction']) ||
+        findings.some((f) => Boolean(f.actor)),
+      reason: 'User roles, onboarding, and moderation permissions across marketplace participants were not specified.',
+    },
+    {
+      field: 'user_authentication',
+      category: 'feature',
+      isAddressed: (findings) =>
+        hasAnyField(findings, ['user_authentication', 'account_creation', 'profile_creation']) ||
+        hasEvidenceMatching(findings, /\bprofiles?\b/i),
+      reason: 'Account registration and sign-in requirements for marketplace participants were not specified.',
+    },
+    {
+      field: 'core_workflows',
+      category: 'project_description',
+      isAddressed: (findings) =>
+        findings.some((f) => f.category === 'project_description') ||
+        hasAnyField(findings, [
+          'tutor_discovery',
+          'booking',
+          'enquiries',
+          'purchase_order_placement',
+          'profile_creation',
+          'availability_scheduling',
+          'tutor_verification',
+          'reported_profile_management',
+        ]),
+      reason: 'Core matching, enquiry, or transaction workflows were not clearly specified.',
+    },
+    {
+      field: 'payment_provider',
+      category: 'payment',
+      isApplicable: (findings) => requiresOnlinePaymentProvider(findings),
+      isAddressed: (findings) =>
+        hasAnyField(findings, ['payment_provider']) ||
+        hasTechMatching(findings, PAYMENT_PROVIDER_RE),
+      reason: 'Payment processing was requested for the marketplace, but no payment provider was specified.',
+    },
+  ],
+
+  learning_management: [
+    {
+      field: 'roles_permissions',
+      category: 'feature',
+      isAddressed: (findings) =>
+        hasAnyField(findings, ['roles_permissions', 'role_permission_restriction']) ||
+        findings.some(
+          (f) => Boolean(f.actor) || Boolean(f.permissionEffect) || f.allowed === false
+        ),
+      reason: 'Student, teacher, and administrator roles and permissions were not specified.',
+    },
+    {
+      field: 'user_authentication',
+      category: 'feature',
+      isAddressed: (findings) =>
+        hasAnyField(findings, [
+          'user_authentication',
+          'account_creation',
+          'student_login',
+          'user_login',
+          'login',
+          'authentication',
+          'account_registration',
+          'student_accounts',
+        ]) ||
+        findings.some(
+          (f) =>
+            f.disposition !== 'explicitly_rejected' &&
+            /\b(?:log\s*in|login|sign\s*in|authentication|register|registration|student\s+accounts?)\b/i.test(
+              `${f.field ?? ''} ${f.value ?? ''} ${f.evidence ?? ''}`
+            )
+        ) ||
+        findings.some((f) => f.field === 'subscriptions' && f.disposition === 'explicitly_rejected'),
+      reason: 'Sign-in and account registration requirements for learners and instructors were not specified.',
+    },
+    {
+      field: 'core_workflows',
+      category: 'project_description',
+      isAddressed: (findings) =>
+        findings.some((f) => f.category === 'project_description') ||
+        hasAnyField(findings, [
+          'course_enrolment',
+          'recorded_lessons',
+          'study_materials',
+          'online_quizzes',
+          'lesson_upload',
+          'progress_tracking',
+        ]) ||
+        findings.filter(
+          (f) =>
+            f.category === 'feature' &&
+            f.disposition === 'requested' &&
+            f.allowed !== false &&
+            (Boolean(f.actor) || Boolean(f.action) || Boolean(f.object))
+        ).length >= 2,
+      reason: 'Course delivery and learning workflows were not specified.',
+    },
+  ],
+
+  project_management: [
+    {
+      field: 'roles_permissions',
+      category: 'feature',
+      isAddressed: (findings) =>
+        hasAnyField(findings, ['roles_permissions', 'role_permission_restriction']) ||
+        findings.some(
+          (f) => Boolean(f.actor) || Boolean(f.permissionEffect) || f.allowed === false
+        ),
+      reason: 'Team member and administrator roles and permissions were not specified.',
+    },
+    {
+      field: 'core_workflows',
+      category: 'project_description',
+      isAddressed: (findings) =>
+        findings.some((f) => f.category === 'project_description') ||
+        hasAnyField(findings, [
+          'task_creation',
+          'task_assignment',
+          'task_viewing',
+          'status_updates',
+          'document_upload',
+          'due_dates',
+          'comments',
+          'project_creation',
+          'project_crud',
+          'reporting',
+        ]) ||
+        findings.filter(
+          (f) =>
+            f.category === 'feature' &&
+            f.disposition === 'requested' &&
+            f.allowed !== false &&
+            (Boolean(f.action) || Boolean(f.object))
+        ).length >= 2,
+      reason: 'Core task and project collaboration workflows were not specified.',
+    },
+    {
+      field: 'user_authentication',
+      category: 'feature',
+      isAddressed: (findings) =>
+        hasAnyField(findings, ['user_authentication', 'account_creation']),
+      reason: 'Team login and authentication requirements were not specified.',
+    },
+  ],
+
+  healthcare_website: [
+    {
+      field: 'roles_permissions',
+      category: 'feature',
+      isAddressed: (findings) =>
+        hasAnyField(findings, ['roles_permissions', 'role_permission_restriction']) ||
+        findings.some((f) => Boolean(f.actor)),
+      reason: 'Patient and staff portal access permissions were not specified.',
+    },
+    {
+      field: 'contact_method',
+      category: 'feature',
+      isAddressed: (findings) =>
+        hasAnyField(findings, [
+          'contact_form',
+          'booking',
+          'appointment_requests',
+          'appointment_booking',
+        ]),
+      reason: 'Preferred patient appointment or clinic contact channel was not specified.',
+    },
+    {
+      field: 'compliance_security',
+      category: 'constraint',
+      isAddressed: (findings) => hasAnyField(findings, ['compliance_security']),
+      reason: 'Patient data privacy and medical compliance requirements were not specified.',
+    },
+  ],
+
+  food_delivery: [
+    {
+      field: 'roles_permissions',
+      category: 'feature',
+      isAddressed: (findings) =>
+        hasAnyField(findings, ['roles_permissions', 'role_permission_restriction']) ||
+        findings.some((f) => Boolean(f.actor)),
+      reason: 'Customer, restaurant owner, and delivery partner roles were not specified.',
+    },
+    {
+      field: 'target_platforms',
+      category: 'technology',
+      isAddressed: (findings) =>
+        findings.some(
+          (f) =>
+            f.category === 'technology' &&
+            f.disposition === 'requested' &&
+            /^(?:iOS|Android)$/i.test(f.value)
+        ) ||
+        hasBrowserOrWebPlatform(findings) ||
+        hasEvidenceMatching(findings, /\b(?:web\s+app|cross[- ]platform)\b/i),
+      reason: 'Current launch platforms (e.g., Android, web, or both) were not confirmed for initial release.',
+    },
+    {
+      field: 'checkout_payment',
+      category: 'payment',
+      isAddressed: (findings) => hasActiveOrUnclearPayment(findings),
+      reason: 'Active payment acceptance method (e.g., online payment gateway or card) was not specified.',
     },
   ],
 
@@ -351,7 +883,10 @@ export function detectMissingRequirements(
       if (seenFields.has(rule.field)) {
         continue;
       }
-      if (typeof rule.isApplicable === 'function' && !rule.isApplicable(safeFindings)) {
+      if (
+        typeof rule.isApplicable === 'function' &&
+        !rule.isApplicable(safeFindings, projectClassification)
+      ) {
         continue;
       }
       if (rule.isAddressed(safeFindings)) {

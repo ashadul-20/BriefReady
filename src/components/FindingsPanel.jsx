@@ -1,103 +1,344 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { DISTRIBUTION_CATEGORIES } from '../utils/chartDistribution.js';
 import { EvidenceViewer } from './EvidenceViewer.jsx';
 import { RequirementCard } from './RequirementCard.jsx';
+import { ArrowRightIcon, ChevronIcon, StatusCategoryIcon } from './StatusIcons.jsx';
 
-const FINDING_GROUPS = [
-  {
-    key: 'confirmed',
-    title: 'Confirmed Requirements',
-    description: 'Explicitly requested by the client and verified against original evidence.',
-    badgeVariant: 'confirmed',
-    emptyText: 'No confirmed requirements extracted yet.',
-  },
-  {
-    key: 'unclear',
-    title: 'Unclear Requirements',
-    description: 'Conditional, uncertain, or subjective wording needing client clarification.',
-    badgeVariant: 'unclear',
-    emptyText: 'No unclear requirements flagged.',
-  },
-  {
-    key: 'missing',
-    title: 'Missing Requirements',
-    description: 'Context-relevant project details that were not mentioned in the request.',
-    badgeVariant: 'missing',
-    emptyText: 'No missing requirements detected for this project type.',
-  },
+const PRIMARY_SECTIONS = DISTRIBUTION_CATEGORIES.map((cat) => ({
+  key: cat.key,
+  groupKey: cat.findingGroupKey,
+  title: cat.accordionTitle,
+  description: cat.accordionDescription,
+  badgeVariant: cat.key,
+  iconBgClass: cat.iconBgClass,
+  expandedHeaderClass: cat.expandedHeaderClass,
+  countPillClass: cat.countPillClass,
+  emptyText:
+    cat.key === 'confirmed'
+      ? 'No confirmed requirements extracted yet.'
+      : cat.key === 'unclear'
+        ? 'No unclear requirements flagged.'
+        : cat.key === 'missing'
+          ? 'No missing requirements detected for this project type.'
+          : cat.key === 'excluded'
+            ? 'No explicitly excluded items.'
+            : 'No superseded historical decisions.',
+}));
+
+const SECONDARY_SECTIONS = [
   {
     key: 'needsReview',
+    groupKey: 'needsReview',
     title: 'Needs Human Review',
-    description: 'Contradictory statements or phrases that cannot be safely interpreted automatically.',
+    description: 'Contradictory statements or ambiguous text requiring human verification.',
     badgeVariant: 'needs_review',
+    iconBgClass: 'bg-rose-600 text-white',
+    expandedHeaderClass: 'bg-rose-50/75',
+    countPillClass: 'bg-rose-100 text-rose-800',
     emptyText: 'No items requiring manual review.',
   },
   {
-    key: 'rejected',
-    title: 'Explicitly Rejected Requirements',
-    description: 'Features the client explicitly excluded from implementation scope.',
-    badgeVariant: 'excluded',
-    emptyText: 'No explicitly rejected requirements.',
+    key: 'deferred',
+    groupKey: 'deferred',
+    title: 'Deferred / Future-Phase Requirements',
+    description: 'Planned for a later release and excluded from current scope.',
+    badgeVariant: 'deferred',
+    iconBgClass: 'bg-cyan-600 text-white',
+    expandedHeaderClass: 'bg-cyan-50/75',
+    countPillClass: 'bg-cyan-100 text-cyan-800',
+    emptyText: 'No deferred future-phase requirements.',
   },
 ];
 
-export function FindingsPanel({ groupedFindings, rawRequest }) {
+function getDefaultExpandedKeys(groupedFindings) {
+  const unclearCount = (groupedFindings?.unclear ?? []).length;
+  if (unclearCount > 0) {
+    return new Set(['unclear']);
+  }
+  for (const sec of [...PRIMARY_SECTIONS, ...SECONDARY_SECTIONS]) {
+    if ((groupedFindings?.[sec.groupKey] ?? []).length > 0) {
+      return new Set([sec.key]);
+    }
+  }
+  return new Set(['confirmed']);
+}
+
+export function FindingsPanel({
+  groupedFindings,
+  questions = [],
+  rawRequest,
+  activeCategoryFilter = null,
+  onClearCategoryFilter = null,
+  requestedOpenKey = null,
+  onClearRequestedOpenKey = null,
+}) {
   const [selectedFinding, setSelectedFinding] = useState(null);
+  const [expandedKeys, setExpandedKeys] = useState(() =>
+    getDefaultExpandedKeys(groupedFindings)
+  );
+
+  // Sync accordion expansion when user filters from Donut Chart / Status Cards
+  useEffect(() => {
+    if (!activeCategoryFilter) return;
+    setExpandedKeys(new Set([activeCategoryFilter]));
+  }, [activeCategoryFilter]);
+
+  // Expand secondary section when clicked from Summary Signal Strip
+  useEffect(() => {
+    if (!requestedOpenKey) return;
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      next.add(requestedOpenKey);
+      return next;
+    });
+    onClearRequestedOpenKey?.();
+  }, [requestedOpenKey, onClearRequestedOpenKey]);
+
+  // Close drawer cleanly on Escape
+  useEffect(() => {
+    if (!selectedFinding) return;
+    function handleKeyDown(e) {
+      if (e.key === 'Escape') {
+        setSelectedFinding(null);
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedFinding]);
+
+  const secondaryVisible = SECONDARY_SECTIONS.filter(
+    (sec) => (groupedFindings?.[sec.groupKey] ?? []).length > 0
+  );
+
+  const allSections = [...PRIMARY_SECTIONS, ...secondaryVisible];
+  const displayedSections = activeCategoryFilter
+    ? allSections.filter((sec) => sec.key === activeCategoryFilter)
+    : allSections;
+
+  const allExpanded =
+    displayedSections.length > 0 &&
+    displayedSections.every((sec) => expandedKeys.has(sec.key));
+
+  function toggleAccordion(key) {
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) {
+        next.delete(key);
+      } else {
+        next.add(key);
+      }
+      return next;
+    });
+  }
+
+  function handleViewAllToggle() {
+    if (activeCategoryFilter && onClearCategoryFilter) {
+      onClearCategoryFilter();
+      setExpandedKeys(new Set(allSections.map((s) => s.key)));
+      return;
+    }
+    if (allExpanded) {
+      setExpandedKeys(new Set());
+    } else {
+      setExpandedKeys(new Set(allSections.map((s) => s.key)));
+    }
+  }
+
+  const questionByFindingId = new Map();
+  for (const q of questions) {
+    for (const id of q.sourceFindingIds ?? []) {
+      if (!questionByFindingId.has(id)) {
+        questionByFindingId.set(id, q);
+      }
+    }
+  }
+
+  const activeFilterMeta = activeCategoryFilter
+    ? allSections.find((s) => s.key === activeCategoryFilter)
+    : null;
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-      <div className="space-y-5 lg:col-span-7">
-        {FINDING_GROUPS.map((group) => {
-          const items = groupedFindings?.[group.key] ?? [];
-          return (
-            <section
-              key={group.key}
-              aria-labelledby={`group-${group.key}-heading`}
-              className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5"
+    <>
+      <section
+        aria-labelledby="requirements-overview-heading"
+        className="rounded-2xl border border-slate-200/80 bg-white shadow-xs"
+      >
+        {/* Overview Header */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-xs">
+              <svg className="h-4 w-4" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path
+                  d="M6 6h9M6 10h9M6 14h6M3.5 6h.5M3.5 10h.5M3.5 14h.5"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </span>
+            <h2
+              id="requirements-overview-heading"
+              className="text-base font-semibold tracking-tight text-slate-900"
             >
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3
-                    id={`group-${group.key}-heading`}
-                    className="text-sm font-semibold text-slate-900"
-                  >
-                    {group.title}
-                  </h3>
-                  <p className="text-xs text-slate-500">{group.description}</p>
+              Requirements Overview
+            </h2>
+            {activeFilterMeta ? (
+              <button
+                type="button"
+                onClick={onClearCategoryFilter}
+                className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 transition hover:bg-indigo-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <span>Filtered: {activeFilterMeta.title}</span>
+                <span aria-hidden="true">&times;</span>
+              </button>
+            ) : null}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleViewAllToggle}
+            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-indigo-600 transition hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          >
+            <span>{allExpanded && !activeCategoryFilter ? 'Collapse All' : 'View All'}</span>
+            <ArrowRightIcon className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {/* Expandable Accordion Categories */}
+        <div className="divide-y divide-slate-100">
+          {displayedSections.map((section) => {
+            const items = groupedFindings?.[section.groupKey] ?? [];
+            const isExpanded = expandedKeys.has(section.key);
+            const panelId = `overview-panel-${section.key}`;
+            const headerId = `overview-trigger-${section.key}`;
+
+            return (
+              <div key={section.key} id={`section-${section.key}`}>
+                <button
+                  id={headerId}
+                  type="button"
+                  onClick={() => toggleAccordion(section.key)}
+                  aria-expanded={isExpanded}
+                  aria-controls={panelId}
+                  className={`flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 ${
+                    isExpanded
+                      ? section.expandedHeaderClass
+                      : 'hover:bg-slate-50/80'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-3.5">
+                    <span
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full shadow-xs ${section.iconBgClass}`}
+                    >
+                      <StatusCategoryIcon categoryKey={section.key} className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <span className="block text-sm font-semibold text-slate-900">
+                        {section.title}
+                      </span>
+                      <span className="block text-xs text-slate-500">
+                        {section.description}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-3">
+                    <span
+                      className={`inline-flex min-w-[28px] items-center justify-center rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums ${section.countPillClass}`}
+                    >
+                      {items.length}
+                    </span>
+                    <ChevronIcon expanded={isExpanded} className="h-4 w-4 text-slate-400" />
+                  </div>
+                </button>
+
+                <div
+                  id={panelId}
+                  role="region"
+                  aria-labelledby={headerId}
+                  className={`grid transition-[grid-template-rows] duration-200 ease-out ${
+                    isExpanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
+                  }`}
+                >
+                  <div className="overflow-hidden">
+                    {isExpanded ? (
+                      <div className="border-t border-slate-100 bg-slate-50/60 px-4 py-3 sm:px-5 sm:py-4">
+                        {items.length === 0 ? (
+                          <p className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-3 text-xs text-slate-500">
+                            {section.emptyText}
+                          </p>
+                        ) : (
+                          <div className="space-y-2.5">
+                            {items.map((item, idx) => (
+                              <RequirementCard
+                                key={item.id}
+                                index={idx}
+                                finding={item}
+                                badgeVariant={section.badgeVariant}
+                                relatedQuestion={questionByFindingId.get(item.id) ?? null}
+                                selectedEvidence={selectedFinding}
+                                onSelectEvidence={setSelectedFinding}
+                              />
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
-                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700 tabular-nums">
-                  {items.length}
-                </span>
               </div>
+            );
+          })}
+        </div>
+      </section>
 
-              {items.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50/50 px-3 py-3 text-xs text-slate-500">
-                  {group.emptyText}
+      {/* Real Source Evidence Slide-Over Drawer (opens when user clicks "Inspect Evidence") */}
+      {selectedFinding ? (
+        <div
+          className="fixed inset-0 z-50 flex justify-end"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Original Client Evidence Inspection"
+        >
+          <button
+            type="button"
+            aria-label="Close evidence drawer"
+            onClick={() => setSelectedFinding(null)}
+            className="fixed inset-0 bg-slate-950/35 backdrop-blur-[1px]"
+          />
+          <div className="relative z-10 flex h-full w-full max-w-lg flex-col overflow-y-auto border-l border-slate-200 bg-[#F4F5FB] p-4 shadow-2xl sm:p-5">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wider text-indigo-700">
+                Source Evidence Traceability
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedFinding(null)}
+                className="min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 sm:min-h-0"
+              >
+                Close &times;
+              </button>
+            </div>
+
+            <div className="mb-3 rounded-xl border border-indigo-200/80 bg-white p-3.5 shadow-xs">
+              <p className="text-xs font-semibold text-slate-900">
+                {selectedFinding.value || selectedFinding.field}
+              </p>
+              {selectedFinding.reason ? (
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                  {selectedFinding.reason}
                 </p>
-              ) : (
-                <div className="space-y-2.5">
-                  {items.map((item) => (
-                    <RequirementCard
-                      key={item.id}
-                      finding={item}
-                      badgeVariant={group.badgeVariant}
-                      isSelected={selectedFinding?.id === item.id}
-                      onSelectEvidence={setSelectedFinding}
-                    />
-                  ))}
-                </div>
-              )}
-            </section>
-          );
-        })}
-      </div>
+              ) : null}
+            </div>
 
-      <div className="lg:col-span-5">
-        <EvidenceViewer
-          rawRequest={rawRequest}
-          selectedFinding={selectedFinding}
-          onClearSelection={() => setSelectedFinding(null)}
-        />
-      </div>
-    </div>
+            <EvidenceViewer
+              rawRequest={rawRequest}
+              selectedFinding={selectedFinding}
+              onClearSelection={() => setSelectedFinding(null)}
+            />
+          </div>
+        </div>
+      ) : null}
+    </>
   );
 }

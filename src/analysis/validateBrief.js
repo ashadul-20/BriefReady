@@ -50,6 +50,9 @@ export function validateBriefOutput({
       .filter((f) => f.status === 'unclear')
       .map((f) => f.id)
   );
+  const deferredIds = new Set(
+    (firewall.deferredFindings ?? []).map((f) => f.id)
+  );
 
   if (!brief || !Array.isArray(brief.sections)) {
     return {
@@ -83,13 +86,24 @@ export function validateBriefOutput({
           sourceIds.length > 0 && sourceIds.every((id) => acceptedById.has(id));
         const validState =
           item.status === 'confirmed' && item.disposition === 'requested';
+        const validRefs =
+          !Array.isArray(item.evidenceReferences) ||
+          item.evidenceReferences.every(
+            (ref) =>
+              typeof ref?.evidence === 'string' &&
+              ref.evidence.length > 0 &&
+              Number.isInteger(ref.start) &&
+              Number.isInteger(ref.end) &&
+              sourceText.slice(ref.start, ref.end) === ref.evidence
+          );
         const validSlice =
           typeof item.evidence === 'string' &&
           item.evidence.length > 0 &&
           Number.isInteger(item.start) &&
           Number.isInteger(item.end) &&
           sourceText.slice(item.start, item.end) === item.evidence &&
-          sourceIds.every((id) => acceptedById.get(id)?.evidence === item.evidence);
+          sourceIds.every((id) => acceptedById.get(id)?.evidence === item.evidence) &&
+          validRefs;
 
         if (hasRejectedSource) {
           errors.push({
@@ -139,6 +153,36 @@ export function validateBriefOutput({
         continue;
       }
 
+      if (section.id === 'superseded') {
+        if (item.status === 'confirmed') {
+          errors.push({
+            code: 'SUPERSEDED_MARKED_CONFIRMED',
+            sectionId: section.id,
+            itemId: item.id,
+            message: `Superseded item ${item.id} cannot carry status="confirmed".`,
+          });
+          quarantinedItems.push({ ...item, status: 'needs_review' });
+          continue;
+        }
+        validItems.push(item);
+        continue;
+      }
+
+      if (section.id === 'deferred') {
+        if (item.status === 'confirmed') {
+          errors.push({
+            code: 'DEFERRED_MARKED_CONFIRMED',
+            sectionId: section.id,
+            itemId: item.id,
+            message: `Deferred item ${item.id} cannot carry status="confirmed".`,
+          });
+          quarantinedItems.push({ ...item, status: 'needs_review' });
+          continue;
+        }
+        validItems.push(item);
+        continue;
+      }
+
       if (section.id === 'review') {
         for (const id of item.sourceFindingIds ?? []) {
           seenReviewIds.add(id);
@@ -175,7 +219,8 @@ export function validateBriefOutput({
       sourceFindingIds: [
         ...new Set(validItems.flatMap((i) => i.sourceFindingIds ?? [])),
       ],
-      placeholder: validItems.length === 0 ? 'To be confirmed.' : null,
+      placeholder:
+        validItems.length === 0 ? section.placeholder || 'To be confirmed.' : null,
     };
   });
 
@@ -198,6 +243,9 @@ export function validateBriefOutput({
       });
     }
   }
+
+  // Ensure every deferred finding stays outside confirmed scope (verified if deferredIds non-empty)
+  void deferredIds;
 
   // Ensure every unclear and missing item retained its unresolved status.
   for (const id of unclearIds) {

@@ -1,1 +1,13 @@
 @import "tailwindcss";
+
+html {
+  scrollbar-gutter: stable;
+}
+
+.brief-canvas {
+  background-color: #f4f5fb;
+  background-image:
+    radial-gradient(at 15% 0%, rgba(124, 58, 237, 0.06) 0px, transparent 50%),
+    radial-gradient(at 88% 8%, rgba(79, 70, 229, 0.07) 0px, transparent 45%),
+    radial-gradient(at 70% 90%, rgba(16, 185, 129, 0.04) 0px, transparent 45%);
+}

@@ -1,19 +1,31 @@
 const VAGUE_TIMELINE_RE = /^(?:asap|immediately|soon|urgent|urgently)$/i;
 
-function isValidEvidenceRange(finding, rawRequest) {
+function isValidSingleSpan(evidence, start, end, rawRequest) {
   if (typeof rawRequest !== 'string' || rawRequest.length === 0) {
     return false;
   }
-  if (typeof finding?.evidence !== 'string' || finding.evidence.trim().length === 0) {
+  if (typeof evidence !== 'string' || evidence.trim().length === 0) {
     return false;
   }
-  if (!Number.isInteger(finding.start) || !Number.isInteger(finding.end)) {
+  if (!Number.isInteger(start) || !Number.isInteger(end)) {
     return false;
   }
-  if (finding.start < 0 || finding.end <= finding.start || finding.end > rawRequest.length) {
+  if (start < 0 || end <= start || end > rawRequest.length) {
     return false;
   }
-  return rawRequest.slice(finding.start, finding.end) === finding.evidence;
+  return rawRequest.slice(start, end) === evidence;
+}
+
+function isValidEvidenceRange(finding, rawRequest) {
+  if (!isValidSingleSpan(finding?.evidence, finding?.start, finding?.end, rawRequest)) {
+    return false;
+  }
+  if (Array.isArray(finding.evidenceReferences)) {
+    return finding.evidenceReferences.every((ref) =>
+      isValidSingleSpan(ref?.evidence, ref?.start, ref?.end, rawRequest)
+    );
+  }
+  return true;
 }
 
 function isSubjectiveOrAmbiguous(finding) {
@@ -69,6 +81,8 @@ export function runAssumptionFirewall({
   const rejectedFindings = [];
   const excludedItems = [];
   const blockedFindings = [];
+  const supersededFindings = [];
+  const deferredFindings = [];
   const validationIssues = [];
 
   for (const finding of safeFindings) {
@@ -115,9 +129,11 @@ export function runAssumptionFirewall({
       continue;
     }
 
-    // Rules 11, 12: Contradictions and uninterpretable statements must stay in needs_review.
+    // Rules 11, 12: Contradictions, prompt injections, self-contradictions, and uninterpretable statements must stay in needs_review.
     if (
       finding.category === 'uninterpreted' ||
+      finding.selfContradictory ||
+      finding.isPromptInjection ||
       Boolean(finding.conflictId) ||
       finding.status === 'needs_review'
     ) {
@@ -135,6 +151,16 @@ export function runAssumptionFirewall({
         firewallReason:
           finding.reason ||
           'Contradictory or uninterpretable finding requires human review.',
+      });
+      continue;
+    }
+
+    // Historical superseded items remain recorded as context outside confirmed scope.
+    if (finding.disposition === 'superseded') {
+      supersededFindings.push({
+        ...finding,
+        status: 'confirmed',
+        disposition: 'superseded',
       });
       continue;
     }
@@ -159,6 +185,23 @@ export function runAssumptionFirewall({
         ruleId: rejected.ruleId,
         sourceFindingIds: [rejected.id],
         reason: rejected.reason || 'Explicitly rejected by the client.',
+      });
+      continue;
+    }
+
+    // Deferred future-phase items remain outside confirmed scope without entering exclusions.
+    if (finding.disposition === 'deferred' || finding.status === 'deferred') {
+      if (finding.status === 'confirmed') {
+        validationIssues.push({
+          findingId: id,
+          code: 'DEFERRED_MARKED_CONFIRMED',
+          message: `Finding ${id} ("${finding.evidence}") is deferred/future-phase and cannot be confirmed for current scope.`,
+        });
+      }
+      deferredFindings.push({
+        ...finding,
+        status: 'deferred',
+        disposition: 'deferred',
       });
       continue;
     }
@@ -233,6 +276,8 @@ export function runAssumptionFirewall({
     excludedItems,
     rejectedFindings,
     blockedFindings,
+    supersededFindings,
+    deferredFindings,
     validationIssues,
   };
 }

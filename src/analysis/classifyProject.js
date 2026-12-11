@@ -1,11 +1,18 @@
 export const PROJECT_TYPES = [
   'portfolio',
   'business_website',
+  'restaurant_website',
   'ecommerce',
   'dashboard',
   'mobile_app',
   'web_application',
   'api_backend',
+  'booking_platform',
+  'marketplace',
+  'learning_management',
+  'project_management',
+  'healthcare_website',
+  'food_delivery',
   'unknown',
 ];
 
@@ -13,15 +20,21 @@ const RULE_TO_PROJECT_TYPE = {
   'project_type.photography_portfolio': 'portfolio',
   'project_type.portfolio': 'portfolio',
   'project_type.business_website': 'business_website',
+  'project_type.restaurant_website': 'restaurant_website',
   'project_type.landing_page': 'business_website',
   'project_type.blog': 'business_website',
   'project_type.ecommerce': 'ecommerce',
-  'project_type.marketplace': 'ecommerce',
+  'project_type.marketplace': 'marketplace',
+  'project_type.learning_management': 'learning_management',
+  'project_type.project_management': 'project_management',
+  'project_type.healthcare_website': 'healthcare_website',
+  'project_type.food_delivery': 'food_delivery',
   'project_type.dashboard': 'dashboard',
   'project_type.mobile_app': 'mobile_app',
   'project_type.web_app': 'web_application',
   'project_type.portal': 'web_application',
-  'project_type.booking_platform': 'web_application',
+  'project_type.booking_platform': 'booking_platform',
+  'project_type.event_registration': 'booking_platform',
   'project_type.api_backend': 'api_backend',
 };
 
@@ -30,7 +43,8 @@ function hasActiveFeature(findings, fields) {
     (f) =>
       f.category === 'feature' &&
       fields.includes(f.field) &&
-      f.disposition !== 'explicitly_rejected'
+      f.disposition === 'requested' &&
+      !f.selfContradictory
   );
 }
 
@@ -53,7 +67,10 @@ function hasActiveFeature(findings, fields) {
 export function classifyProject(findings = [], rawRequest = '') {
   const safeFindings = Array.isArray(findings) ? findings : [];
   const activeProjectFindings = safeFindings.filter(
-    (f) => f.category === 'project_type' && f.disposition !== 'explicitly_rejected'
+    (f) =>
+      f.category === 'project_type' &&
+      f.disposition !== 'explicitly_rejected' &&
+      f.disposition !== 'deferred'
   );
 
   const detectedTypes = [];
@@ -115,7 +132,26 @@ export function classifyProject(findings = [], rawRequest = '') {
       )
     ) {
       detectedTypes.push('portfolio');
+    } else if (
+      typeof rawRequest === 'string' &&
+      /\b(?:conference|summit|seminar|symposium|event\s+registration)\b/i.test(rawRequest) &&
+      /\b(?:register\s+online|event\s+registration|event\s+schedules?|attendees?)\b/i.test(
+        rawRequest
+      )
+    ) {
+      detectedTypes.push('booking_platform');
     }
+  }
+
+  // Upgrade generic business_website to booking_platform when conference/event registration context is explicit
+  if (
+    detectedTypes.length === 1 &&
+    detectedTypes[0] === 'business_website' &&
+    typeof rawRequest === 'string' &&
+    /\b(?:conference|summit|seminar|symposium|event\s+registration)\b/i.test(rawRequest) &&
+    /\b(?:register\s+online|event\s+registration|event\s+schedules?|attendees?)\b/i.test(rawRequest)
+  ) {
+    detectedTypes[0] = 'booking_platform';
   }
 
   // Explicit API/backend technology without a frontend project type

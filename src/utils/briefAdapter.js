@@ -5,11 +5,18 @@ export const MAX_REQUEST_LENGTH = 25000;
 const PROJECT_TYPE_LABELS = {
   portfolio: 'Portfolio Website',
   business_website: 'Business Website',
+  restaurant_website: 'Restaurant Website',
   ecommerce: 'E-commerce Store',
   dashboard: 'Analytics / Metrics Dashboard',
   mobile_app: 'Mobile Application',
   web_application: 'Web Application',
   api_backend: 'API / Backend',
+  booking_platform: 'Booking Platform',
+  marketplace: 'Marketplace',
+  learning_management: 'Learning Management Platform',
+  project_management: 'Project Management Application',
+  healthcare_website: 'Healthcare / Hospital Website',
+  food_delivery: 'Food Delivery Application',
   unknown: 'Unknown / Needs Review',
 };
 
@@ -63,6 +70,23 @@ export function validateRequestInput(rawText) {
   return { valid: true, error: null };
 }
 
+const FIELD_DISPLAY_LABELS = {
+  compliance_security: 'Compliance / Security',
+  api_backend: 'API / Backend',
+  shipping_fulfilment: 'Shipping & Fulfilment',
+  cash_on_delivery: 'Cash on Delivery',
+};
+
+export function formatRequirementFieldLabel(field) {
+  const key = String(field ?? '').trim();
+  if (FIELD_DISPLAY_LABELS[key]) {
+    return FIELD_DISPLAY_LABELS[key];
+  }
+  return key
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
 /**
  * Format project classification types into human-readable text.
  *
@@ -73,7 +97,20 @@ export function formatProjectTypes(projectClassification) {
   const types = Array.isArray(projectClassification?.types)
     ? projectClassification.types
     : ['unknown'];
-  return types.map((type) => PROJECT_TYPE_LABELS[type] ?? type).join(' + ');
+  const evText = Array.isArray(projectClassification?.evidence)
+    ? projectClassification.evidence.map((e) => `${e?.value ?? ''} ${e?.evidence ?? ''}`).join(' ')
+    : '';
+  const isEventConference =
+    types.includes('booking_platform') &&
+    /\b(?:conference|summit|seminar|symposium|event\s+registration)\b/i.test(evText);
+
+  return types
+    .map((type) =>
+      type === 'booking_platform' && isEventConference
+        ? 'Conference / Event Registration Website'
+        : PROJECT_TYPE_LABELS[type] ?? type
+    )
+    .join(' + ');
 }
 
 /**
@@ -102,22 +139,79 @@ export function buildDashboardViewModel(analysis) {
   const blocked = Array.isArray(firewall.blockedFindings)
     ? firewall.blockedFindings
     : [];
+  const superseded = Array.isArray(firewall.supersededFindings)
+    ? firewall.supersededFindings
+    : [];
+  const deferred = Array.isArray(firewall.deferredFindings)
+    ? firewall.deferredFindings
+    : [];
+  const findingsById = new Map(findings.map((f) => [f.id, f]));
+  const supersededWithReplacement = superseded.map((item) => {
+    const replacement = item.supersededBy
+      ? findingsById.get(item.supersededBy) ?? null
+      : null;
+    return {
+      ...item,
+      replacementValue: replacement?.value ?? null,
+      replacementEvidence: replacement?.evidence ?? null,
+      replacementDisposition: replacement?.disposition ?? null,
+    };
+  });
 
-  const unclear = findings.filter((f) => f.status === 'unclear');
+  const unclear = blocked.filter((f) => f.status === 'unclear');
   const needsReview = blocked.filter((f) => f.status === 'needs_review');
+
+  const rawMeta = analysis.analysisMeta ?? {
+    source: 'deterministic_fallback',
+    model: null,
+    label: 'Local Deterministic Analysis',
+    fallbackReason: null,
+    rejectedAiCount: 0,
+    promptInjectionNeutralized: false,
+  };
 
   return {
     projectTypeLabel: formatProjectTypes(analysis.projectClassification),
     projectNeedsReview: Boolean(analysis.projectClassification?.needsReview),
     validationValid: Boolean(analysis.validation?.valid),
     validationErrors: analysis.validation?.errors ?? [],
+    analysisMeta: {
+      source: rawMeta.source === 'gemini' ? 'gemini' : 'deterministic_fallback',
+      model: rawMeta.model ?? null,
+      label:
+        rawMeta.label ??
+        (rawMeta.source === 'gemini'
+          ? 'AI-Assisted (Gemini + Firewall)'
+          : 'Local Deterministic Fallback'),
+      fallbackReason: rawMeta.fallbackReason ?? null,
+      rejectedAiCount: Number.isInteger(rawMeta.rejectedAiCount)
+        ? rawMeta.rejectedAiCount
+        : 0,
+      promptInjectionNeutralized: Boolean(rawMeta.promptInjectionNeutralized),
+    },
     counts: {
-      total: findings.length + missing.length,
+      total:
+        confirmed.length +
+        unclear.length +
+        missing.length +
+        needsReview.length +
+        rejected.length +
+        supersededWithReplacement.length +
+        deferred.length,
+      extracted:
+        confirmed.length +
+        unclear.length +
+        needsReview.length +
+        rejected.length +
+        supersededWithReplacement.length +
+        deferred.length,
       confirmed: confirmed.length,
       unclear: unclear.length,
       missing: missing.length,
       needsReview: needsReview.length,
       rejected: rejected.length,
+      superseded: supersededWithReplacement.length,
+      deferred: deferred.length,
       questions: questions.length,
     },
     groupedFindings: {
@@ -126,6 +220,8 @@ export function buildDashboardViewModel(analysis) {
       missing,
       needsReview,
       rejected,
+      superseded: supersededWithReplacement,
+      deferred,
     },
   };
 }
@@ -173,10 +269,170 @@ export function resetBriefItem(brief, sectionId, itemId) {
  */
 export { editBriefItem };
 
+const TECH_COMPAT_FIELD_RE =
+  /^(?:languages?|language_support|multi_language|multilingual(?:_.*)?|browser_compatibility|supported_browsers|desktop_and_mobile_browsers|platforms?|target_platforms|cross_platform|device_support|responsive_compatibility)$/i;
+const PAYMENT_INTEGRATION_FIELD_RE =
+  /^(?:payment|payment_method|payment_acceptance|payment_provider|online_payment|online_card_payments|card_payment|cash_on_delivery|pay_at_venue|pay_at_clinic|in_person_payment|checkout|checkout_payment)$/i;
+const RESPONSIBILITY_FIELD_RE = /^(?:domain|hosting|client_supplied_domain|content_ownership)$/i;
+const SCOPE_DELIVERY_IDS = ['scope', 'timeline', 'budget', 'deliverables', 'acceptance'];
+
+const REPLACEMENT_STOPWORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'that',
+  'this',
+  'from',
+  'into',
+  'have',
+  'been',
+  'will',
+  'should',
+  'would',
+  'could',
+  'now',
+  'later',
+  'client',
+  'revision',
+  'decision',
+  'instead',
+  'replaced',
+  'superseded',
+  'sent',
+  'send',
+  'sending',
+  'only',
+  'phase',
+  'version',
+  'website',
+  'are',
+  'was',
+  'were',
+  'has',
+  'had',
+  'earlier',
+  'discussed',
+  'but',
+  'not',
+]);
+
+function normalizeKeywordToken(word) {
+  const lower = word.toLowerCase();
+  if (lower.length > 4 && lower.endsWith('s')) {
+    return lower.slice(0, -1);
+  }
+  return lower;
+}
+
+function extractReplacementKeywords(text) {
+  if (typeof text !== 'string' || !text.trim()) {
+    return [];
+  }
+  const tokens = text.match(/[A-Za-z0-9]{3,}/g) ?? [];
+  const seen = new Set();
+  const result = [];
+  for (const raw of tokens) {
+    const normalized = normalizeKeywordToken(raw);
+    if (REPLACEMENT_STOPWORDS.has(normalized) || seen.has(normalized)) {
+      continue;
+    }
+    seen.add(normalized);
+    result.push(normalized);
+  }
+  return result;
+}
+
+function extractExplicitReplacementClause(item) {
+  const evidence = typeof item?.evidence === 'string' ? item.evidence : '';
+  const reason = typeof item?.reason === 'string' ? item.reason : '';
+
+  const evidenceMatch = evidence.match(
+    /(?:replaced(?:\s+with|\s+by)?\s*:?|instead\s*,?\s*|now\s+)(.+)$/i
+  );
+  if (evidenceMatch && evidenceMatch[1]) {
+    const keywords = extractReplacementKeywords(evidenceMatch[1]);
+    if (keywords.length > 0) {
+      return keywords;
+    }
+  }
+
+  const reasonMatch = reason.match(/(?:superseded\s+by|replaced\s+by)\s*:?\s*(.+)$/i);
+  if (reasonMatch && reasonMatch[1]) {
+    const keywords = extractReplacementKeywords(reasonMatch[1]);
+    if (keywords.length > 0) {
+      return keywords;
+    }
+  }
+
+  return [];
+}
+
+function resolveDisplayReplacementForSuperseded(item, confirmedItems) {
+  if (!item || item.edited) {
+    return null;
+  }
+
+  if (item.replacementValue) {
+    const linked = confirmedItems.filter(
+      (c) =>
+        c.text === item.replacementValue ||
+        (item.replacementEvidence && c.evidence === item.replacementEvidence)
+    );
+    return {
+      targetItemId: linked.length === 1 ? linked[0].id : null,
+      targetText: item.replacementValue,
+      replaceGenericText: false,
+    };
+  }
+
+  if (!/Replaced by:\s*later client revision/i.test(item.text ?? '')) {
+    return null;
+  }
+
+  const replacementKeywords = extractExplicitReplacementClause(item);
+  if (replacementKeywords.length === 0) {
+    return null;
+  }
+
+  const supersededKeywords = extractReplacementKeywords(
+    `${item.text.replace(/—\s*Replaced by:.*$/i, '')} ${item.evidence ?? ''}`
+  );
+  const retiredKeywords = supersededKeywords.filter(
+    (kw) => !replacementKeywords.includes(kw) && ['sms', 'cash', 'card', 'online'].includes(kw)
+  );
+
+  const matches = confirmedItems.filter((candidate) => {
+    if (candidate.status !== 'confirmed' || candidate.disposition !== 'requested') {
+      return false;
+    }
+    const candidateTokens = new Set(
+      extractReplacementKeywords(`${candidate.text} ${candidate.evidence ?? ''}`)
+    );
+    const hasAllReplacement = replacementKeywords.every((kw) => candidateTokens.has(kw));
+    if (!hasAllReplacement) {
+      return false;
+    }
+    const hasRetiredChannel = retiredKeywords.some((kw) => candidateTokens.has(kw));
+    return !hasRetiredChannel;
+  });
+
+  if (matches.length !== 1) {
+    return null;
+  }
+
+  return {
+    targetItemId: matches[0].id,
+    targetText: matches[0].text,
+    replaceGenericText: true,
+  };
+}
+
 /**
- * Build display sections for the Brief Editor, surfacing a Payment & Integrations
- * view when confirmed payment or technology items are present while preserving
- * each item's underlying `sourceSectionId` for safe editing.
+ * Build display sections for the Brief Editor and exports, cleanly organizing
+ * Scope & Delivery, Functional Requirements, Permissions & Restrictions,
+ * Payment & Integrations, Technical / Compatibility Requirements, and
+ * Responsibilities & Assets without duplicating items or breaking edit IDs.
  *
  * @param {object} brief
  * @returns {Array<object>}
@@ -186,46 +442,163 @@ export function getBriefDisplaySections(brief) {
     return [];
   }
 
+  const sectionsById = new Map(brief.sections.map((s) => [s.id, s]));
   const display = [];
-  for (const section of brief.sections) {
-    if (section.id === 'functional') {
-      const coreItems = [];
-      const integrationItems = [];
 
-      for (const item of section.items) {
-        if (item.category === 'payment' || item.category === 'technology') {
-          integrationItems.push({ ...item, sourceSectionId: 'functional' });
-        } else {
-          coreItems.push({ ...item, sourceSectionId: 'functional' });
-        }
+  // 1. Scope & Delivery (budget, timeline, project scope, deliverables, acceptance)
+  const scopeDeliveryItems = [];
+  for (const srcId of SCOPE_DELIVERY_IDS) {
+    const sec = sectionsById.get(srcId);
+    if (!sec) continue;
+    for (const item of sec.items) {
+      scopeDeliveryItems.push({ ...item, sourceSectionId: srcId });
+    }
+  }
+  const baseScopeSection = sectionsById.get('scope');
+  display.push({
+    id: 'scope_delivery',
+    title: 'Scope & Delivery',
+    items: scopeDeliveryItems,
+    sourceFindingIds: [...new Set(scopeDeliveryItems.flatMap((i) => i.sourceFindingIds ?? []))],
+    placeholder:
+      scopeDeliveryItems.length === 0
+        ? baseScopeSection?.placeholder || 'To be confirmed.'
+        : null,
+  });
+
+  // 2. Partition Functional Requirements cleanly into Functional, Payment & Integrations,
+  //    Technical / Compatibility Requirements, and any stray domain/hosting items
+  const functionalSection = sectionsById.get('functional');
+  const coreFunctionalItems = [];
+  const paymentIntegrationItems = [];
+  const technicalItems = [];
+  const movedResponsibilityItems = [];
+
+  if (functionalSection) {
+    for (const item of functionalSection.items) {
+      const field = item.field ?? '';
+      if (RESPONSIBILITY_FIELD_RE.test(field)) {
+        movedResponsibilityItems.push({ ...item, sourceSectionId: 'functional' });
+      } else if (
+        item.category === 'payment' ||
+        PAYMENT_INTEGRATION_FIELD_RE.test(field) ||
+        (item.category === 'technology' &&
+          !TECH_COMPAT_FIELD_RE.test(field) &&
+          !/^shipping(?:_.*)?$/i.test(field))
+      ) {
+        paymentIntegrationItems.push({ ...item, sourceSectionId: 'functional' });
+      } else if (TECH_COMPAT_FIELD_RE.test(field) || item.category === 'constraint') {
+        technicalItems.push({ ...item, sourceSectionId: 'functional' });
+      } else {
+        coreFunctionalItems.push({ ...item, sourceSectionId: 'functional' });
       }
-
-      display.push({
-        ...section,
-        items: coreItems,
-        placeholder: coreItems.length === 0 ? 'To be confirmed.' : null,
-      });
-
-      if (integrationItems.length > 0) {
-        display.push({
-          id: 'payment_integrations',
-          title: 'Payment & Integrations',
-          items: integrationItems,
-          sourceFindingIds: [
-            ...new Set(integrationItems.flatMap((i) => i.sourceFindingIds ?? [])),
-          ],
-          placeholder: null,
-        });
-      }
-      continue;
     }
 
     display.push({
-      ...section,
-      items: section.items.map((item) => ({
+      ...functionalSection,
+      items: coreFunctionalItems,
+      placeholder: coreFunctionalItems.length === 0 ? 'To be confirmed.' : null,
+    });
+  }
+
+  // 3. Permissions & Restrictions
+  const permissionsSection = sectionsById.get('permissions');
+  if (permissionsSection) {
+    display.push({
+      ...permissionsSection,
+      items: permissionsSection.items.map((item) => ({
         ...item,
-        sourceSectionId: section.id,
+        sourceSectionId: 'permissions',
       })),
+    });
+  }
+
+  // 4. Payment & Integrations
+  if (paymentIntegrationItems.length > 0) {
+    display.push({
+      id: 'payment_integrations',
+      title: 'Payment & Integrations',
+      items: paymentIntegrationItems,
+      sourceFindingIds: [
+        ...new Set(paymentIntegrationItems.flatMap((i) => i.sourceFindingIds ?? [])),
+      ],
+      placeholder: null,
+    });
+  }
+
+  // 5. Technical / Compatibility Requirements
+  if (technicalItems.length > 0) {
+    display.push({
+      id: 'technical',
+      title: 'Technical / Compatibility Requirements',
+      items: technicalItems,
+      sourceFindingIds: [...new Set(technicalItems.flatMap((i) => i.sourceFindingIds ?? []))],
+      placeholder: null,
+    });
+  }
+
+  // 6. Design Requirements
+  const designSection = sectionsById.get('design');
+  if (designSection) {
+    display.push({
+      ...designSection,
+      items: designSection.items.map((item) => ({ ...item, sourceSectionId: 'design' })),
+    });
+  }
+
+  // 7. Responsibilities & Assets
+  const respSection = sectionsById.get('responsibilities');
+  if (respSection || movedResponsibilityItems.length > 0) {
+    const combinedRespItems = [
+      ...(respSection?.items ?? []).map((item) => ({
+        ...item,
+        sourceSectionId: 'responsibilities',
+      })),
+      ...movedResponsibilityItems,
+    ];
+    display.push({
+      id: 'responsibilities',
+      title: 'Responsibilities & Assets',
+      items: combinedRespItems,
+      sourceFindingIds: [...new Set(combinedRespItems.flatMap((i) => i.sourceFindingIds ?? []))],
+      placeholder: combinedRespItems.length === 0 ? 'To be confirmed.' : null,
+    });
+  }
+
+  // 8. Exclusions, Superseded, Deferred, Unresolved, Needs Review
+  const confirmedPool = display
+    .filter((sec) => CONFIRMED_SECTION_IDS.has(sec.id) || ['scope_delivery', 'payment_integrations', 'technical'].includes(sec.id))
+    .flatMap((sec) => sec.items ?? []);
+
+  for (const tailId of ['exclusions', 'superseded', 'deferred', 'unresolved', 'review']) {
+    const section = sectionsById.get(tailId);
+    if (!section) continue;
+    if ((tailId === 'superseded' || tailId === 'deferred') && section.items.length === 0) {
+      continue;
+    }
+    display.push({
+      ...section,
+      items: section.items.map((item) => {
+        if (tailId !== 'superseded') {
+          return { ...item, sourceSectionId: tailId };
+        }
+        const resolved = resolveDisplayReplacementForSuperseded(item, confirmedPool);
+        if (!resolved) {
+          return { ...item, sourceSectionId: tailId };
+        }
+        return {
+          ...item,
+          sourceSectionId: tailId,
+          text: resolved.replaceGenericText
+            ? item.text.replace(
+                /—\s*Replaced by:\s*later client revision/i,
+                `— Replaced by: ${resolved.targetText}`
+              )
+            : item.text,
+          replacementTargetItemId: resolved.targetItemId,
+          replacementTargetText: resolved.targetText,
+        };
+      }),
     });
   }
 
@@ -236,7 +609,12 @@ function formatBriefItemLine(item) {
   const editedTag = item.edited
     ? ` [Edited by you — Original generated: "${item.generatedText}"]`
     : '';
-  const evidenceTag = item.evidence ? ` (Evidence: "${item.evidence}")` : '';
+  let evidenceTag = '';
+  if (Array.isArray(item.evidenceReferences) && item.evidenceReferences.length > 1) {
+    evidenceTag = ` (Evidence: ${item.evidenceReferences.map((r) => `"${r.evidence}"`).join(', ')})`;
+  } else if (item.evidence) {
+    evidenceTag = ` (Evidence: "${item.evidence}")`;
+  }
   return `- ${item.text}${editedTag}${evidenceTag}`;
 }
 
@@ -310,9 +688,14 @@ export function formatConfirmedScopeText(brief) {
   const lines = [`# ${brief.title || 'Project Brief'} — Confirmed Scope`, ''];
   let hasAnyItem = false;
 
+  const CONFIRMED_DISPLAY_IDS = new Set([
+    ...CONFIRMED_SECTION_IDS,
+    'scope_delivery',
+    'payment_integrations',
+    'technical',
+  ]);
   for (const section of getBriefDisplaySections(brief)) {
-    const baseId = section.id === 'payment_integrations' ? 'functional' : section.id;
-    if (!CONFIRMED_SECTION_IDS.has(baseId)) {
+    if (!CONFIRMED_DISPLAY_IDS.has(section.id)) {
       continue;
     }
 

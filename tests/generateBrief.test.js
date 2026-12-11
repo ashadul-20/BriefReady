@@ -67,7 +67,7 @@ test('conditional feature and premium design stay unresolved in To Be Confirmed'
 });
 
 test('missing hosting stays under To Be Confirmed and never enters confirmed responsibilities', () => {
-  const rawRequest = 'I need a photography portfolio website with a gallery.';
+  const rawRequest = 'I need a business website with a contact form.';
   const result = analyzeRequest(rawRequest);
   const brief = result.generatedBrief;
 

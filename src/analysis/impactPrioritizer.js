@@ -9,6 +9,7 @@ export const IMPACT_WEIGHTS = Object.freeze({
   security_roles: 82,
   scope_deliverables: 80,
   deadline_scheduling: 70,
+  optional_scope: 60,
   content_responsibilities: 58,
   visual_preferences: 35,
 });
@@ -21,6 +22,8 @@ export const PRIORITY_THRESHOLDS = Object.freeze({
 const FIELD_TO_IMPACT_CATEGORY = Object.freeze({
   // Payment & financial dependencies
   payment_provider: 'payment',
+  payment_method: 'payment',
+  payment_acceptance: 'payment',
   budget_amount: 'payment',
   budget_range: 'payment',
   budget_constraint: 'payment',
@@ -28,7 +31,9 @@ const FIELD_TO_IMPACT_CATEGORY = Object.freeze({
   // Core functionality
   project_type: 'core_functionality',
   product_nature: 'core_functionality',
-  product_catalog: 'core_functionality',
+  product_catalog: 'optional_scope',
+  product_browsing: 'core_functionality',
+  purchase_order_placement: 'core_functionality',
   checkout_payment: 'core_functionality',
   checkout: 'core_functionality',
   online_payment: 'core_functionality',
@@ -52,7 +57,14 @@ const FIELD_TO_IMPACT_CATEGORY = Object.freeze({
   newsletter: 'core_functionality',
   social_integration: 'core_functionality',
   data_export: 'core_functionality',
+  data_import: 'external_dependencies',
   seo: 'core_functionality',
+  booking_services: 'core_functionality',
+  scheduling_rules: 'deadline_scheduling',
+  payment_facilities: 'payment',
+  online_classes: 'core_functionality',
+  supplier_management: 'scope_deliverables',
+  meal_planning: 'core_functionality',
 
   // External dependencies & integrations
   data_sources: 'external_dependencies',
@@ -66,10 +78,13 @@ const FIELD_TO_IMPACT_CATEGORY = Object.freeze({
   // User roles & security
   roles_permissions: 'security_roles',
   user_authentication: 'security_roles',
+  account_provisioning: 'security_roles',
+  account_creation: 'security_roles',
+  social_login: 'security_roles',
   compliance_security: 'security_roles',
 
   // Project scope & deliverables
-  page_count: 'scope_deliverables',
+  page_count: 'optional_scope',
   content_volume: 'scope_deliverables',
   scope_pages_content: 'scope_deliverables',
   scope_phase: 'scope_deliverables',

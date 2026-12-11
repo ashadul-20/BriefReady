@@ -164,3 +164,32 @@ test('blocks conditional, subjective, contradictory, uninterpretable, and missin
   assert.equal(result.blockedFindings.length, 5);
   assert.equal(result.validationIssues.length, 5);
 });
+
+test('blocks findings whose evidenceReferences contain invalid or mismatched offsets', () => {
+  const rawRequest = 'Customers can purchase products and place orders online.';
+  const result = runAssumptionFirewall({
+    rawRequest,
+    findings: [
+      {
+        id: 'req-001',
+        field: 'purchase_order_placement',
+        category: 'feature',
+        value: 'Purchase / Order Placement',
+        status: 'confirmed',
+        disposition: 'requested',
+        evidence: 'purchase products',
+        start: 14,
+        end: 31,
+        evidenceReferences: [
+          { evidence: 'purchase products', start: 14, end: 31, clauseId: 'clause-1' },
+          { evidence: 'forged reference', start: 0, end: 9, clauseId: 'clause-1' },
+        ],
+      },
+    ],
+  });
+
+  assert.equal(result.acceptedConfirmed.length, 0);
+  assert.equal(result.blockedFindings.length, 1);
+  assert.equal(result.blockedFindings[0].status, 'needs_review');
+  assert.equal(result.validationIssues[0].code, 'INVALID_EVIDENCE');
+});

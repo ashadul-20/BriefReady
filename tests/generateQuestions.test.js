@@ -48,23 +48,23 @@ test('high-impact missing scope, medium-priority content responsibility, and low
 
   assertValidQuestions(result.questions);
 
-  const scopeQ = result.questions.find((q) => q.field === 'scope_pages_content');
+  const scopeQ = result.questions.find((q) => q.field === 'page_count');
   const responsibilityQ = result.questions.find((q) => q.field === 'domain_hosting');
   const designQ = result.questions.find((q) => q.field === 'visual_style');
 
   assert.ok(scopeQ);
-  assert.equal(scopeQ.priority, 'high');
-  assert.equal(scopeQ.impactScore, 80);
-  assert.equal(scopeQ.impactCategory, 'scope_deliverables');
-  assert.equal(scopeQ.question, 'How many pages or projects should the portfolio contain?');
-  assert.equal(scopeQ.sourceFindingIds.length, 2);
+  assert.equal(scopeQ.priority, 'medium');
+  assert.equal(scopeQ.impactScore, 60);
+  assert.equal(scopeQ.impactCategory, 'optional_scope');
+  assert.equal(scopeQ.question, 'How many pages or sections should the portfolio contain?');
+  assert.equal(scopeQ.sourceFindingIds.length, 1);
 
   assert.ok(responsibilityQ);
   assert.equal(responsibilityQ.priority, 'medium');
   assert.equal(responsibilityQ.impactScore, 58);
   assert.equal(responsibilityQ.impactCategory, 'content_responsibilities');
   assert.equal(responsibilityQ.question, 'Who will manage domain ownership and hosting?');
-  assert.equal(responsibilityQ.sourceFindingIds.length, 2);
+  assert.equal(responsibilityQ.sourceFindingIds.length, 1);
 
   assert.ok(designQ);
   assert.equal(designQ.priority, 'low');
@@ -153,13 +153,17 @@ test('unclear findings generate targeted clarification questions', () => {
   assert.equal(timelineQ.priority, 'medium');
 });
 
-test('needs_review findings (uninterpretable and conflicts) do not automatically become client questions', () => {
+test('uninterpretable needs_review phrases do not become client questions, while conflictIds emit one neutral question', () => {
   const result = analyzeRequest(
     'Keep the rainy jazz cafe energy. Deliver it within three days. Actually, deliver it next month.'
   );
 
   assert.ok(result.findings.every((f) => f.status === 'needs_review'));
-  assert.deepEqual(result.questions, []);
+  assert.equal(result.questions.length, 1);
+  assert.equal(result.questions[0].field, 'conflict_conflict-001');
+  assert.match(result.questions[0].question, /within three days/i);
+  assert.match(result.questions[0].question, /next month/i);
+  assert.equal(result.questions.some((q) => /jazz cafe/i.test(q.question)), false);
 });
 
 test('prevents duplicate questions for repeated unclear mentions of the same field', () => {
@@ -220,4 +224,27 @@ test('unknown project type avoids irrelevant domain-specific questions', () => {
   assert.equal(fields.includes('data_sources'), false);
   assert.ok(fields.includes('project_type'));
   assert.ok(fields.includes('visual_style'));
+});
+
+test('preserves uppercase acronyms like SMS in unclear feature clarification questions', () => {
+  const questions = generateQuestions({
+    projectClassification: { primaryType: 'booking_platform', types: ['booking_platform'] },
+    findings: [
+      {
+        id: 'ai-req-009',
+        field: 'sms_reminders',
+        category: 'feature',
+        value: 'SMS reminders',
+        status: 'unclear',
+        disposition: 'uncertain',
+        evidence: 'We are considering SMS reminders, but we have not decided whether to include them.',
+        reason: 'Client is considering SMS reminders but has not decided.',
+      },
+    ],
+    missing: [],
+  });
+
+  assertValidQuestions(questions);
+  assert.equal(questions.length, 1);
+  assert.match(questions[0].question, /^Should SMS reminders /);
 });
