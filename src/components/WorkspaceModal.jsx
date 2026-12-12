@@ -3,11 +3,13 @@ import { StatusBadge } from './StatusBadge.jsx';
 export function WorkspaceModal({
   panelId,
   hasAnalysis,
+  hasSavedWorkspace = false,
   projectTypeLabel,
   analysisMeta,
   requestLength,
   onClose,
   onOpenActiveWorkspace,
+  onResumeSavedWorkspace,
   onNewAnalysis,
   onClearProject,
 }) {
@@ -61,11 +63,11 @@ export function WorkspaceModal({
 
         <div className="mt-4 space-y-4 text-sm text-slate-700">
           {panelId === 'projects' ? (
-            hasAnalysis ? (
+            hasAnalysis || hasSavedWorkspace ? (
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-sm font-semibold text-slate-900">
-                    {projectTypeLabel || 'Current Project Brief'}
+                    {projectTypeLabel || 'Saved Project Brief'}
                   </span>
                   <StatusBadge
                     variant={analysisMeta?.source === 'gemini' ? 'ai' : 'fallback'}
@@ -82,13 +84,26 @@ export function WorkspaceModal({
                   Saved locally in this browser ({requestLength.toLocaleString()} source characters).
                 </p>
                 <div className="mt-3.5 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={onOpenActiveWorkspace}
-                    className="min-h-[44px] rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 sm:min-h-0"
-                  >
-                    Open Active Brief
-                  </button>
+                  {hasAnalysis ? (
+                    <button
+                      type="button"
+                      onClick={onOpenActiveWorkspace}
+                      className="min-h-[44px] rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 sm:min-h-0"
+                    >
+                      Open Active Brief
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onResumeSavedWorkspace?.();
+                        onClose();
+                      }}
+                      className="min-h-[44px] rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 sm:min-h-0"
+                    >
+                      Resume Previous Workspace
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -97,7 +112,7 @@ export function WorkspaceModal({
                     }}
                     className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 sm:min-h-0"
                   >
-                    Start New Request
+                    Start New Analysis
                   </button>
                   <button
                     type="button"
@@ -132,7 +147,7 @@ export function WorkspaceModal({
                   Active drafts are stored only in this browser via <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px] ring-1 ring-slate-200">localStorage</code> (maximum input size: 25,000 characters).
                 </p>
               </div>
-              {hasAnalysis ? (
+              {hasAnalysis || hasSavedWorkspace ? (
                 <div className="flex flex-wrap gap-2 pt-1">
                   <button
                     type="button"

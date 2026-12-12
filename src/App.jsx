@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AnalysisSummary } from './components/AnalysisSummary.jsx';
+import { BottomWorkflowStrip } from './components/BottomWorkflowStrip.jsx';
 import { BriefEditor } from './components/BriefEditor.jsx';
 import { ClarificationQuestionsWidget } from './components/ClarificationQuestionsWidget.jsx';
-import { EmptyState } from './components/EmptyState.jsx';
 import { ErrorState } from './components/ErrorState.jsx';
 import { FindingsPanel } from './components/FindingsPanel.jsx';
+import { InputHeroVisual } from './components/InputHeroVisual.jsx';
+import { InputRightPanel } from './components/InputRightPanel.jsx';
 import { LoadingState } from './components/LoadingState.jsx';
 import { QuestionsPanel } from './components/QuestionsPanel.jsx';
 import { RequestInputPanel } from './components/RequestInputPanel.jsx';
@@ -29,20 +31,53 @@ import {
   writeStoredJson,
 } from './utils/storage.js';
 
+const SESSION_ACTIVE_KEY = 'briefready.activeSessionWorkspace';
+
+function isSessionWorkspaceActive() {
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage?.getItem(SESSION_ACTIVE_KEY) === 'active';
+  } catch {
+    return false;
+  }
+}
+
+function setSessionWorkspaceActive(active) {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    if (active) {
+      window.sessionStorage.setItem(SESSION_ACTIVE_KEY, 'active');
+    } else {
+      window.sessionStorage.removeItem(SESSION_ACTIVE_KEY);
+    }
+  } catch {
+    // Ignore sessionStorage restrictions cleanly.
+  }
+}
+
 function loadInitialWorkspace() {
   const stored = readStoredJson(STORAGE_KEYS.WORKSPACE, null);
-  if (!isValidStoredWorkspace(stored)) {
+  const validStored = isValidStoredWorkspace(stored) && stored.analysis
+    ? {
+        rawRequest: stored.rawRequest,
+        analysis: stored.analysis,
+        savedAt: stored.savedAt ?? null,
+      }
+    : null;
+
+  if (validStored && isSessionWorkspaceActive()) {
     return {
-      rawRequest: '',
-      analysis: null,
-      restoredFromStorage: false,
+      rawRequest: validStored.rawRequest,
+      analysis: validStored.analysis,
+      savedWorkspace: validStored,
+      restoredFromStorage: true,
     };
   }
 
   return {
-    rawRequest: stored.rawRequest,
-    analysis: stored.analysis,
-    restoredFromStorage: Boolean(stored.rawRequest || stored.analysis),
+    rawRequest: '',
+    analysis: null,
+    savedWorkspace: validStored,
+    restoredFromStorage: false,
   };
 }
 
@@ -50,6 +85,7 @@ export default function App() {
   const [initialWorkspace] = useState(loadInitialWorkspace);
   const [requestText, setRequestText] = useState(initialWorkspace.rawRequest);
   const [analysis, setAnalysis] = useState(initialWorkspace.analysis);
+  const [savedWorkspace, setSavedWorkspace] = useState(initialWorkspace.savedWorkspace);
   const [restoredFromStorage, setRestoredFromStorage] = useState(
     initialWorkspace.restoredFromStorage
   );
@@ -68,18 +104,27 @@ export default function App() {
   const [copyFeedback, setCopyFeedback] = useState(null);
 
   const viewModel = useMemo(() => buildDashboardViewModel(analysis), [analysis]);
+  const savedViewModel = useMemo(
+    () => buildDashboardViewModel(savedWorkspace?.analysis ?? null),
+    [savedWorkspace]
+  );
 
   useEffect(() => {
-    if (requestText.length === 0 && analysis === null) {
-      removeStoredItem(STORAGE_KEYS.WORKSPACE);
+    if (analysis === null) {
       return;
     }
 
-    writeStoredJson(STORAGE_KEYS.WORKSPACE, {
+    const payload = {
       version: 1,
       rawRequest: requestText,
       analysis,
       savedAt: new Date().toISOString(),
+    };
+    writeStoredJson(STORAGE_KEYS.WORKSPACE, payload);
+    setSavedWorkspace({
+      rawRequest: payload.rawRequest,
+      analysis: payload.analysis,
+      savedAt: payload.savedAt,
     });
   }, [requestText, analysis]);
 
@@ -117,6 +162,7 @@ export default function App() {
 
     try {
       const result = await analyzeClientRequest(requestText);
+      setSessionWorkspaceActive(true);
       setAnalysis(result);
       setRestoredFromStorage(false);
       setIsEditingRequest(false);
@@ -143,6 +189,7 @@ export default function App() {
   }
 
   function handleNewAnalysis() {
+    setSessionWorkspaceActive(false);
     setRequestText('');
     setAnalysis(null);
     setRestoredFromStorage(false);
@@ -156,10 +203,30 @@ export default function App() {
     setActiveNav('home');
   }
 
+  function handleResumeSavedWorkspace() {
+    if (!savedWorkspace?.analysis) {
+      return;
+    }
+    setSessionWorkspaceActive(true);
+    setRequestText(savedWorkspace.rawRequest);
+    setAnalysis(savedWorkspace.analysis);
+    setRestoredFromStorage(true);
+    setValidationError(null);
+    setRuntimeError(null);
+    setIsEditingRequest(false);
+    setActiveCategoryFilter(null);
+    setRequestedOpenKey(null);
+    setCopyFeedback(null);
+    setActiveTab('findings');
+    setActiveNav('home');
+  }
+
   function handleClearProject() {
+    setSessionWorkspaceActive(false);
     removeStoredItem(STORAGE_KEYS.WORKSPACE);
     removeStoredItem(STORAGE_KEYS.DRAFT_REQUEST);
     removeStoredItem(STORAGE_KEYS.LAST_BRIEF);
+    setSavedWorkspace(null);
     setRequestText('');
     setAnalysis(null);
     setRestoredFromStorage(false);
@@ -232,11 +299,13 @@ export default function App() {
     setActiveTab('findings');
   }
 
+  const isOpeningWorkspace = !analysis && !isAnalysing;
+
   return (
     <div className="min-h-screen text-slate-900 lg:flex">
       <Sidebar
         activeNav={activeNav}
-        hasAnalysis={Boolean(analysis)}
+        hasAnalysis={Boolean(analysis || savedWorkspace?.analysis)}
         restoredFromStorage={restoredFromStorage}
         mobileMenuOpen={mobileMenuOpen}
         onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
@@ -244,8 +313,18 @@ export default function App() {
         onSelectNav={handleSelectNav}
       />
 
-      <main className="brief-canvas min-w-0 flex-1">
-        <div className="mx-auto max-w-[1320px] space-y-5 px-4 py-6 sm:px-6 lg:px-8 lg:py-7">
+      <main
+        className={`brief-canvas min-w-0 flex-1 ${
+          isOpeningWorkspace ? 'lg:flex lg:h-[100dvh] lg:flex-col lg:overflow-y-auto' : ''
+        }`}
+      >
+        <div
+          className={`mx-auto w-full max-w-[1320px] px-4 sm:px-6 lg:px-8 ${
+            isOpeningWorkspace
+              ? 'flex flex-1 flex-col gap-4 py-4 sm:py-5 lg:min-h-0 lg:py-5'
+              : 'space-y-5 py-6 lg:py-7'
+          }`}
+        >
           {runtimeError ? (
             <ErrorState
               title="Analysis failed"
@@ -254,38 +333,82 @@ export default function App() {
             />
           ) : null}
 
-          {!analysis && !isAnalysing ? (
-            <div className="space-y-5">
-              <header className="flex flex-wrap items-end justify-between gap-3">
-                <div>
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-white px-3 py-1 text-[11px] font-semibold text-indigo-700 shadow-xs">
-                    Evidence-linked · No silent assumptions
-                  </span>
-                  <h1 className="mt-2.5 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-                    Convert vague client requests into verified project briefs
+          {isOpeningWorkspace ? (
+            <div className="flex flex-1 flex-col gap-3 lg:min-h-0">
+              {/* Compact Hero Section */}
+              <header className="flex shrink-0 flex-col gap-2.5 lg:flex-row lg:items-end lg:justify-between">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200/80 bg-white px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-indigo-700 shadow-2xs">
+                      <span className="h-1.5 w-1.5 rounded-full bg-indigo-600" aria-hidden="true" />
+                      Evidence-linked project intelligence
+                    </span>
+                    {savedWorkspace?.analysis ? (
+                      <button
+                        type="button"
+                        onClick={handleResumeSavedWorkspace}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 shadow-2xs transition hover:border-indigo-300 hover:bg-indigo-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      >
+                        <span>Resume Previous Workspace</span>
+                        {savedViewModel?.projectTypeLabel ? (
+                          <span className="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
+                            {savedViewModel.projectTypeLabel}
+                          </span>
+                        ) : null}
+                      </button>
+                    ) : null}
+                  </div>
+                  <h1 className="mt-1.5 text-2xl font-bold tracking-tight text-slate-900 sm:text-[1.75rem] sm:leading-tight">
+                    Turn client conversations into{' '}
+                    <span className="bg-gradient-to-r from-indigo-700 via-violet-700 to-purple-700 bg-clip-text text-transparent">
+                      project clarity.
+                    </span>
                   </h1>
-                  <p className="mt-1 max-w-2xl text-sm text-slate-600">
-                    Every requirement stays grounded in exact client quotations, ambiguities become prioritized questions, and manual brief edits never alter verified client agreements.
+                  <p className="mt-0.5 text-xs text-slate-600 sm:text-sm">
+                    Understand what is agreed, uncover what is missing, and build a brief backed by the client&apos;s actual words.
                   </p>
+
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-700">
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 bg-white/90 px-2.5 py-0.5 shadow-2xs">
+                      <span className="text-emerald-600">&#10003;</span>
+                      Evidence-backed requirements
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 bg-white/90 px-2.5 py-0.5 shadow-2xs">
+                      <span className="text-indigo-600">&#10003;</span>
+                      Assumption Firewall
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 bg-white/90 px-2.5 py-0.5 shadow-2xs">
+                      <span className="text-violet-600">&#10003;</span>
+                      Editable project brief
+                    </span>
+                  </div>
                 </div>
+
+                <InputHeroVisual />
               </header>
 
-              <RequestInputPanel
-                value={requestText}
-                onChange={handleRequestChange}
-                onAnalyse={handleAnalyse}
-                onClear={handleClearInput}
-                onDismissError={() => setValidationError(null)}
-                validationError={validationError}
-                isAnalysing={isAnalysing}
-              />
+              {/* Main Panels: 66–68% Left Composer / 32–34% Right Legend + Output Preview */}
+              <div className="grid flex-1 grid-cols-1 gap-3.5 lg:min-h-0 lg:grid-cols-12 lg:gap-4">
+                <div className="min-w-0 lg:col-span-8 lg:min-h-0">
+                  <RequestInputPanel
+                    fillHeight
+                    value={requestText}
+                    onChange={handleRequestChange}
+                    onAnalyse={handleAnalyse}
+                    onClear={handleClearInput}
+                    onDismissError={() => setValidationError(null)}
+                    validationError={validationError}
+                    isAnalysing={isAnalysing}
+                  />
+                </div>
 
-              <EmptyState
-                title="Ready to analyse your first client request"
-                description="Paste a message above or choose an example scenario to view confirmed requirements, clarification questions, Assumption Firewall checks, and an editable brief."
-                actionLabel="Load Example Request"
-                onAction={() => handleRequestChange(EXAMPLE_REQUESTS[0].text)}
-              />
+                <div className="min-w-0 lg:col-span-4 lg:min-h-0">
+                  <InputRightPanel />
+                </div>
+              </div>
+
+              {/* Bottom Workflow Strip */}
+              <BottomWorkflowStrip />
             </div>
           ) : null}
 
@@ -436,11 +559,13 @@ export default function App() {
       <WorkspaceModal
         panelId={modalPanel}
         hasAnalysis={Boolean(analysis)}
-        projectTypeLabel={viewModel?.projectTypeLabel ?? ''}
-        analysisMeta={viewModel?.analysisMeta ?? null}
-        requestLength={requestText.length}
+        hasSavedWorkspace={Boolean(savedWorkspace?.analysis)}
+        projectTypeLabel={viewModel?.projectTypeLabel ?? savedViewModel?.projectTypeLabel ?? ''}
+        analysisMeta={viewModel?.analysisMeta ?? savedViewModel?.analysisMeta ?? null}
+        requestLength={analysis ? requestText.length : savedWorkspace?.rawRequest?.length ?? 0}
         onClose={handleCloseModal}
         onOpenActiveWorkspace={handleOpenActiveBriefFromModal}
+        onResumeSavedWorkspace={handleResumeSavedWorkspace}
         onNewAnalysis={handleNewAnalysis}
         onClearProject={handleClearProject}
       />
