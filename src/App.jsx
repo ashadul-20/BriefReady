@@ -1,12 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
+import './styles/inputWorkspace.css';
 import { AnalysisSummary } from './components/AnalysisSummary.jsx';
-import { BottomWorkflowStrip } from './components/BottomWorkflowStrip.jsx';
 import { BriefEditor } from './components/BriefEditor.jsx';
 import { ClarificationQuestionsWidget } from './components/ClarificationQuestionsWidget.jsx';
 import { ErrorState } from './components/ErrorState.jsx';
 import { FindingsPanel } from './components/FindingsPanel.jsx';
-import { InputHeroVisual } from './components/InputHeroVisual.jsx';
-import { InputRightPanel } from './components/InputRightPanel.jsx';
 import { LoadingState } from './components/LoadingState.jsx';
 import { QuestionsPanel } from './components/QuestionsPanel.jsx';
 import { RequestInputPanel } from './components/RequestInputPanel.jsx';
@@ -314,15 +312,40 @@ export default function App() {
       />
 
       <main
-        className={`brief-canvas min-w-0 flex-1 ${
-          isOpeningWorkspace ? 'lg:flex lg:h-[100dvh] lg:flex-col lg:overflow-y-auto' : ''
+        className={`min-w-0 flex-1 ${
+          isOpeningWorkspace
+            ? 'brief-input-canvas relative overflow-x-hidden lg:flex lg:h-[100dvh] lg:flex-col lg:overflow-y-auto'
+            : isAnalysing
+              ? 'brief-canvas flex min-h-[calc(100dvh-4.25rem)] flex-col lg:min-h-[100dvh]'
+              : 'brief-canvas'
         }`}
       >
+        {/* Subtle decorative flowing lavender waves (scoped strictly to input screen) */}
+        {isOpeningWorkspace ? (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 1440 900"
+            preserveAspectRatio="none"
+            className="pointer-events-none absolute inset-0 z-0 h-full w-full opacity-65"
+          >
+            <path
+              d="M-60,180 C240,90 520,260 880,140 C1140,55 1300,120 1500,60 L1500,0 L-60,0 Z"
+              fill="rgba(167, 139, 250, 0.08)"
+            />
+            <path
+              d="M-60,760 C260,640 540,830 920,700 C1180,610 1340,700 1500,640 L1500,900 L-60,900 Z"
+              fill="rgba(139, 92, 246, 0.07)"
+            />
+          </svg>
+        ) : null}
+
         <div
-          className={`mx-auto w-full max-w-[1320px] px-4 sm:px-6 lg:px-8 ${
+          className={`relative z-10 mx-auto w-full max-w-[1320px] px-4 sm:px-6 lg:px-8 ${
             isOpeningWorkspace
-              ? 'flex flex-1 flex-col gap-4 py-4 sm:py-5 lg:min-h-0 lg:py-5'
-              : 'space-y-5 py-6 lg:py-7'
+              ? 'flex flex-1 flex-col gap-4 py-5 sm:py-6 lg:min-h-0 lg:py-6'
+              : isAnalysing
+                ? 'flex flex-1 flex-col items-center justify-center py-6'
+                : 'space-y-5 py-6 lg:py-7'
           }`}
         >
           {runtimeError ? (
@@ -334,86 +357,60 @@ export default function App() {
           ) : null}
 
           {isOpeningWorkspace ? (
-            <div className="flex flex-1 flex-col gap-3 lg:min-h-0">
-              {/* Compact Hero Section */}
-              <header className="flex shrink-0 flex-col gap-2.5 lg:flex-row lg:items-end lg:justify-between">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200/80 bg-white px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-indigo-700 shadow-2xs">
-                      <span className="h-1.5 w-1.5 rounded-full bg-indigo-600" aria-hidden="true" />
-                      Evidence-linked project intelligence
-                    </span>
-                    {savedWorkspace?.analysis ? (
-                      <button
-                        type="button"
-                        onClick={handleResumeSavedWorkspace}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 shadow-2xs transition hover:border-indigo-300 hover:bg-indigo-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                      >
-                        <span>Resume Previous Workspace</span>
-                        {savedViewModel?.projectTypeLabel ? (
-                          <span className="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
-                            {savedViewModel.projectTypeLabel}
-                          </span>
-                        ) : null}
-                      </button>
-                    ) : null}
-                  </div>
-                  <h1 className="mt-1.5 text-2xl font-bold tracking-tight text-slate-900 sm:text-[1.75rem] sm:leading-tight">
-                    Turn client conversations into{' '}
-                    <span className="bg-gradient-to-r from-indigo-700 via-violet-700 to-purple-700 bg-clip-text text-transparent">
-                      project clarity.
+            <div className="flex flex-1 flex-col gap-4 lg:min-h-0">
+              {/* Simple, Strong Top-Left Hero */}
+              <header className="flex shrink-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div className="min-w-0 max-w-3xl">
+                  <span className="inline-flex items-center gap-2 rounded-full border border-indigo-200/80 bg-white/95 px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-indigo-700 shadow-xs">
+                    <span className="h-1.5 w-1.5 rounded-full bg-violet-600" aria-hidden="true" />
+                    EVIDENCE-LINKED PROJECT INTELLIGENCE
+                  </span>
+                  <h1 className="mt-2.5 text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl lg:text-[2.5rem] lg:leading-[1.1] xl:text-[2.85rem]">
+                    Great projects start with
+                    <br className="hidden sm:inline" />{' '}
+                    <span className="bg-gradient-to-r from-indigo-600 via-violet-600 to-purple-600 bg-clip-text text-transparent">
+                      clear conversations.
                     </span>
                   </h1>
-                  <p className="mt-0.5 text-xs text-slate-600 sm:text-sm">
-                    Understand what is agreed, uncover what is missing, and build a brief backed by the client&apos;s actual words.
+                  <p className="mt-2 text-sm text-slate-600 sm:text-[15px]">
+                    Turn your client&apos;s words into a structured, evidence-backed project brief.
                   </p>
-
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-700">
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 bg-white/90 px-2.5 py-0.5 shadow-2xs">
-                      <span className="text-emerald-600">&#10003;</span>
-                      Evidence-backed requirements
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 bg-white/90 px-2.5 py-0.5 shadow-2xs">
-                      <span className="text-indigo-600">&#10003;</span>
-                      Assumption Firewall
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 bg-white/90 px-2.5 py-0.5 shadow-2xs">
-                      <span className="text-violet-600">&#10003;</span>
-                      Editable project brief
-                    </span>
-                  </div>
                 </div>
 
-                <InputHeroVisual />
+                {savedWorkspace?.analysis ? (
+                  <button
+                    type="button"
+                    onClick={handleResumeSavedWorkspace}
+                    className="inline-flex min-h-[38px] shrink-0 items-center gap-2 self-start rounded-full border border-indigo-200 bg-white/95 px-3.5 py-1.5 text-xs font-semibold text-indigo-700 shadow-xs transition hover:border-indigo-300 hover:bg-indigo-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <span>Resume Previous Workspace</span>
+                    {savedViewModel?.projectTypeLabel ? (
+                      <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700">
+                        {savedViewModel.projectTypeLabel}
+                      </span>
+                    ) : null}
+                  </button>
+                ) : null}
               </header>
 
-              {/* Main Panels: 66–68% Left Composer / 32–34% Right Legend + Output Preview */}
-              <div className="grid flex-1 grid-cols-1 gap-3.5 lg:min-h-0 lg:grid-cols-12 lg:gap-4">
-                <div className="min-w-0 lg:col-span-8 lg:min-h-0">
-                  <RequestInputPanel
-                    fillHeight
-                    value={requestText}
-                    onChange={handleRequestChange}
-                    onAnalyse={handleAnalyse}
-                    onClear={handleClearInput}
-                    onDismissError={() => setValidationError(null)}
-                    validationError={validationError}
-                    isAnalysing={isAnalysing}
-                  />
-                </div>
-
-                <div className="min-w-0 lg:col-span-4 lg:min-h-0">
-                  <InputRightPanel />
-                </div>
+              {/* Central Full-Width Client Request Composer */}
+              <div className="min-w-0 flex-1 lg:min-h-0">
+                <RequestInputPanel
+                  fillHeight
+                  value={requestText}
+                  onChange={handleRequestChange}
+                  onAnalyse={handleAnalyse}
+                  onClear={handleClearInput}
+                  onDismissError={() => setValidationError(null)}
+                  validationError={validationError}
+                  isAnalysing={isAnalysing}
+                />
               </div>
-
-              {/* Bottom Workflow Strip */}
-              <BottomWorkflowStrip />
             </div>
           ) : null}
 
           {isAnalysing ? (
-            <LoadingState message="Analysing client request and verifying evidence…" />
+            <LoadingState message="Making sense of your client's request" />
           ) : null}
 
           {analysis && !isAnalysing && viewModel ? (

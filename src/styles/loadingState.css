@@ -1,0 +1,58 @@
+.brief-loading-orbit {
+  animation: briefLoadingSpin 1.4s linear infinite;
+}
+
+.brief-loading-pulse {
+  animation: briefLoadingPulse 2.4s ease-in-out infinite;
+}
+
+.brief-loading-bar {
+  width: 38%;
+  animation: briefLoadingSlide 1.7s ease-in-out infinite;
+}
+
+@keyframes briefLoadingSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes briefLoadingPulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes briefLoadingSlide {
+  0% {
+    transform: translateX(-110%);
+  }
+  50% {
+    transform: translateX(100%);
+  }
+  100% {
+    transform: translateX(270%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .brief-loading-orbit,
+  .brief-loading-pulse,
+  .brief-loading-bar {
+    animation: none;
+  }
+
+  .brief-loading-bar {
+    width: 100%;
+    opacity: 0.65;
+  }
+}
