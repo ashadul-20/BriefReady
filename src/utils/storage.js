@@ -2,6 +2,7 @@ export const STORAGE_KEYS = {
   DRAFT_REQUEST: 'briefready.draftRequest',
   LAST_BRIEF: 'briefready.lastBrief',
   WORKSPACE: 'briefready.workspace',
+  CLIENT_REVIEWS: 'briefready.clientReviews',
 };
 
 function resolveStorage(storage) {

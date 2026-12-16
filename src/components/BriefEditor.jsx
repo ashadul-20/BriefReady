@@ -19,6 +19,8 @@ export function BriefEditor({
   onResetItem,
   onCopy,
   copyFeedback,
+  onShareForReview = null,
+  isCreatingReview = false,
   onBackToDashboard = null,
 }) {
   const [showEmptySections, setShowEmptySections] = useState(false);
@@ -140,6 +142,17 @@ export function BriefEditor({
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
+          {onShareForReview ? (
+            <button
+              type="button"
+              disabled={isCreatingReview}
+              onClick={onShareForReview}
+              className="min-h-[44px] rounded-xl border border-indigo-300 bg-indigo-50 px-4 py-2 text-xs font-semibold text-indigo-800 shadow-2xs transition hover:bg-indigo-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-0"
+            >
+              {isCreatingReview ? 'Creating Review Link...' : 'Share for Client Review'}
+            </button>
+          ) : null}
+
           <button
             type="button"
             onClick={() => onCopy('full_brief', formatFullBriefText(brief))}

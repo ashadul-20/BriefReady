@@ -3,12 +3,15 @@ import './styles/inputWorkspace.css';
 import { AnalysisSummary } from './components/AnalysisSummary.jsx';
 import { BriefEditor } from './components/BriefEditor.jsx';
 import { ClarificationQuestionsWidget } from './components/ClarificationQuestionsWidget.jsx';
+import { ClientReviewPage } from './components/ClientReviewPage.jsx';
+import { DeveloperFeedbackPanel } from './components/DeveloperFeedbackPanel.jsx';
 import { ErrorState } from './components/ErrorState.jsx';
 import { FindingsPanel } from './components/FindingsPanel.jsx';
 import { LoadingState } from './components/LoadingState.jsx';
 import { QuestionsPanel } from './components/QuestionsPanel.jsx';
 import { RequestInputPanel } from './components/RequestInputPanel.jsx';
 import { RequirementsDonutChart } from './components/RequirementsDonutChart.jsx';
+import { ShareReviewModal } from './components/ShareReviewModal.jsx';
 import { Sidebar } from './components/Sidebar.jsx';
 import { ViewBriefCtaCard } from './components/ViewBriefCtaCard.jsx';
 import { WorkspaceModal } from './components/WorkspaceModal.jsx';
@@ -19,10 +22,17 @@ import {
   MAX_REQUEST_LENGTH,
   buildDashboardViewModel,
   editBriefItem,
+  getBriefDisplaySections,
   normalizeStoredWorkspace,
   resetBriefItem,
   validateRequestInput,
 } from './utils/briefAdapter.js';
+import {
+  createClientReview,
+  loadStoredOwnerReviews,
+  parseClientReviewLocation,
+  saveStoredOwnerReview,
+} from './utils/reviewClient.js';
 import { copyToClipboard } from './utils/clipboard.js';
 import {
   STORAGE_KEYS,
@@ -81,6 +91,7 @@ function loadInitialWorkspace() {
 }
 
 export default function App() {
+  const [clientReviewRoute] = useState(() => parseClientReviewLocation());
   const [initialWorkspace] = useState(loadInitialWorkspace);
   const [requestText, setRequestText] = useState(initialWorkspace.rawRequest);
   const [inputMode, setInputMode] = useState(initialWorkspace.inputMode);
@@ -95,6 +106,10 @@ export default function App() {
   const [validationError, setValidationError] = useState(null);
   const [runtimeError, setRuntimeError] = useState(null);
   const [isAnalysing, setIsAnalysing] = useState(false);
+
+  const [ownerReviews, setOwnerReviews] = useState(() => loadStoredOwnerReviews());
+  const [isCreatingReview, setIsCreatingReview] = useState(false);
+  const [activeReviewModal, setActiveReviewModal] = useState(null);
 
   const [activeTab, setActiveTab] = useState('findings');
   const [activeNav, setActiveNav] = useState('home');
@@ -342,6 +357,38 @@ export default function App() {
     });
   }
 
+  async function handleShareForReview() {
+    if (isCreatingReview || !analysis?.generatedBrief) {
+      return;
+    }
+
+    setRuntimeError(null);
+    setIsCreatingReview(true);
+    try {
+      const displaySections = getBriefDisplaySections(analysis.generatedBrief);
+      const created = await createClientReview(
+        analysis.generatedBrief,
+        displaySections
+      );
+      const updatedList = saveStoredOwnerReview(created);
+      setOwnerReviews(updatedList);
+      setActiveReviewModal(created);
+    } catch (error) {
+      setRuntimeError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to create shareable client review link.'
+      );
+    } finally {
+      setIsCreatingReview(false);
+    }
+  }
+
+  function handleSaveRecoveredReview(recoveredRecord) {
+    const updated = saveStoredOwnerReview(recoveredRecord);
+    setOwnerReviews(updated);
+  }
+
   function handleSelectNav(navId) {
     setActiveNav(navId);
     if (navId === 'home') {
@@ -369,6 +416,15 @@ export default function App() {
   }
 
   const isOpeningWorkspace = !analysis && !isAnalysing;
+
+  if (clientReviewRoute?.reviewId) {
+    return (
+      <ClientReviewPage
+        reviewId={clientReviewRoute.reviewId}
+        publicToken={clientReviewRoute.token}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen text-slate-900 lg:flex">
@@ -565,6 +621,19 @@ export default function App() {
                   >
                     Editable Project Brief
                   </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'reviews'}
+                    onClick={() => setActiveTab('reviews')}
+                    className={`min-h-[40px] rounded-xl px-3.5 py-2 text-xs font-semibold transition focus:outline-none focus:ring-2 focus:ring-indigo-500 sm:min-h-0 ${
+                      activeTab === 'reviews'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    Client Review{ownerReviews.length > 0 ? ` (${ownerReviews.length})` : ''}
+                  </button>
                 </div>
 
                 <button
@@ -626,6 +695,18 @@ export default function App() {
                   onResetItem={handleResetBriefItem}
                   onCopy={handleCopy}
                   copyFeedback={copyFeedback}
+                  onShareForReview={handleShareForReview}
+                  isCreatingReview={isCreatingReview}
+                  onBackToDashboard={() => setActiveTab('findings')}
+                />
+              ) : null}
+
+              {activeTab === 'reviews' ? (
+                <DeveloperFeedbackPanel
+                  ownerReviews={ownerReviews}
+                  onSaveRecoveredReview={handleSaveRecoveredReview}
+                  onShareCurrentBrief={handleShareForReview}
+                  isCreatingReview={isCreatingReview}
                   onBackToDashboard={() => setActiveTab('findings')}
                 />
               ) : null}
@@ -633,6 +714,11 @@ export default function App() {
           ) : null}
         </div>
       </main>
+
+      <ShareReviewModal
+        reviewSession={activeReviewModal}
+        onClose={() => setActiveReviewModal(null)}
+      />
 
       <WorkspaceModal
         panelId={modalPanel}
