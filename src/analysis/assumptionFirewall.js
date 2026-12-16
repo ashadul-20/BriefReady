@@ -1,3 +1,5 @@
+import { isRangeInsideGeneratedHeader } from './conversationThread.js';
+
 const VAGUE_TIMELINE_RE = /^(?:asap|immediately|soon|urgent|urgently)$/i;
 
 function isValidSingleSpan(evidence, start, end, rawRequest) {
@@ -72,10 +74,14 @@ export function runAssumptionFirewall({
   findings = [],
   missing = [],
   rawRequest = '',
+  conversationMeta = null,
 } = {}) {
   const safeFindings = Array.isArray(findings) ? findings : [];
   const safeMissing = Array.isArray(missing) ? missing : [];
   const sourceText = typeof rawRequest === 'string' ? rawRequest : '';
+  const messageSpans = Array.isArray(conversationMeta?.messageSpans)
+    ? conversationMeta.messageSpans
+    : [];
 
   const acceptedConfirmed = [];
   const rejectedFindings = [];
@@ -111,7 +117,10 @@ export function runAssumptionFirewall({
     }
 
     // Rules 2, 3, 4, 5: Independent evidence & offset verification.
-    if (!isValidEvidenceRange(finding, sourceText)) {
+    if (
+      !isValidEvidenceRange(finding, sourceText) ||
+      isRangeInsideGeneratedHeader(messageSpans, finding?.start, finding?.end)
+    ) {
       const reason =
         'Evidence validation failed: evidence must be a non-empty exact substring at [start, end) in rawRequest.';
       validationIssues.push({
@@ -184,6 +193,7 @@ export function runAssumptionFirewall({
         clauseId: rejected.clauseId,
         ruleId: rejected.ruleId,
         sourceFindingIds: [rejected.id],
+        ...(rejected.messageAttribution ? { messageAttribution: rejected.messageAttribution } : {}),
         reason: rejected.reason || 'Explicitly rejected by the client.',
       });
       continue;
@@ -233,6 +243,27 @@ export function runAssumptionFirewall({
 
     // Rule 1: Only strictly validated requested + confirmed findings enter confirmed scope.
     if (finding.status === 'confirmed' && finding.disposition === 'requested') {
+      if (
+        finding.messageAttribution?.speaker === 'developer' &&
+        finding.clientAccepted !== true
+      ) {
+        const devReason = `Developer/Team suggestion in Message #${finding.messageAttribution.messageNumber} has not been explicitly confirmed by the client.`;
+        validationIssues.push({
+          findingId: id,
+          code: 'UNCONFIRMED_DEVELOPER_SUGGESTION',
+          message: devReason,
+        });
+        blockedFindings.push({
+          ...finding,
+          status: 'unclear',
+          disposition: 'conditional',
+          firewallStatus: 'blocked_unconfirmed_suggestion',
+          firewallReason: devReason,
+          reason: devReason,
+        });
+        continue;
+      }
+
       acceptedConfirmed.push({
         ...finding,
         status: 'confirmed',

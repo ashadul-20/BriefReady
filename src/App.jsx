@@ -13,11 +13,13 @@ import { Sidebar } from './components/Sidebar.jsx';
 import { ViewBriefCtaCard } from './components/ViewBriefCtaCard.jsx';
 import { WorkspaceModal } from './components/WorkspaceModal.jsx';
 import { analyzeClientRequest } from './utils/analyzeClient.js';
+import { validateConversationMessages } from './analysis/conversationThread.js';
 import {
   EXAMPLE_REQUESTS,
+  MAX_REQUEST_LENGTH,
   buildDashboardViewModel,
   editBriefItem,
-  isValidStoredWorkspace,
+  normalizeStoredWorkspace,
   resetBriefItem,
   validateRequestInput,
 } from './utils/briefAdapter.js';
@@ -54,18 +56,15 @@ function setSessionWorkspaceActive(active) {
 
 function loadInitialWorkspace() {
   const stored = readStoredJson(STORAGE_KEYS.WORKSPACE, null);
-  const validStored = isValidStoredWorkspace(stored) && stored.analysis
-    ? {
-        rawRequest: stored.rawRequest,
-        analysis: stored.analysis,
-        savedAt: stored.savedAt ?? null,
-      }
-    : null;
+  const normalized = normalizeStoredWorkspace(stored);
+  const validStored = normalized && normalized.analysis ? normalized : null;
 
   if (validStored && isSessionWorkspaceActive()) {
     return {
       rawRequest: validStored.rawRequest,
       analysis: validStored.analysis,
+      inputMode: validStored.inputMode,
+      conversationMessages: validStored.conversationMessages,
       savedWorkspace: validStored,
       restoredFromStorage: true,
     };
@@ -74,6 +73,8 @@ function loadInitialWorkspace() {
   return {
     rawRequest: '',
     analysis: null,
+    inputMode: 'single',
+    conversationMessages: [],
     savedWorkspace: validStored,
     restoredFromStorage: false,
   };
@@ -82,6 +83,10 @@ function loadInitialWorkspace() {
 export default function App() {
   const [initialWorkspace] = useState(loadInitialWorkspace);
   const [requestText, setRequestText] = useState(initialWorkspace.rawRequest);
+  const [inputMode, setInputMode] = useState(initialWorkspace.inputMode);
+  const [conversationMessages, setConversationMessages] = useState(
+    initialWorkspace.conversationMessages
+  );
   const [analysis, setAnalysis] = useState(initialWorkspace.analysis);
   const [savedWorkspace, setSavedWorkspace] = useState(initialWorkspace.savedWorkspace);
   const [restoredFromStorage, setRestoredFromStorage] = useState(
@@ -115,16 +120,22 @@ export default function App() {
     const payload = {
       version: 1,
       rawRequest: requestText,
+      inputMode,
+      conversationMessages,
+      conversationMeta: analysis.conversationMeta ?? null,
       analysis,
       savedAt: new Date().toISOString(),
     };
     writeStoredJson(STORAGE_KEYS.WORKSPACE, payload);
     setSavedWorkspace({
       rawRequest: payload.rawRequest,
+      inputMode: payload.inputMode,
+      conversationMessages: payload.conversationMessages,
+      conversationMeta: payload.conversationMeta,
       analysis: payload.analysis,
       savedAt: payload.savedAt,
     });
-  }, [requestText, analysis]);
+  }, [requestText, inputMode, conversationMessages, analysis]);
 
   useEffect(() => {
     if (!copyFeedback) {
@@ -146,11 +157,55 @@ export default function App() {
     }
   }
 
+  function handleConversationMessagesChange(nextMessages) {
+    setConversationMessages(nextMessages);
+    if (validationError) {
+      setValidationError(null);
+    }
+    if (runtimeError) {
+      setRuntimeError(null);
+    }
+  }
+
+  function handleInputModeChange(nextMode) {
+    setInputMode(nextMode);
+    if (validationError) {
+      setValidationError(null);
+    }
+    if (runtimeError) {
+      setRuntimeError(null);
+    }
+  }
+
   async function handleAnalyse() {
-    const check = validateRequestInput(requestText);
-    if (!check.valid) {
-      setValidationError(check.error);
+    if (isAnalysing) {
       return;
+    }
+
+    let textToAnalyze = requestText;
+    let conversationMeta = null;
+
+    if (inputMode === 'conversation') {
+      const check = validateConversationMessages(
+        conversationMessages,
+        MAX_REQUEST_LENGTH
+      );
+      if (!check.valid) {
+        setValidationError(check.error);
+        return;
+      }
+      textToAnalyze = check.canonicalTranscript;
+      conversationMeta = {
+        inputMode: 'conversation',
+        messageSpans: check.messageSpans,
+      };
+      setRequestText(textToAnalyze);
+    } else {
+      const check = validateRequestInput(requestText);
+      if (!check.valid) {
+        setValidationError(check.error);
+        return;
+      }
     }
 
     setValidationError(null);
@@ -159,7 +214,9 @@ export default function App() {
     setIsAnalysing(true);
 
     try {
-      const result = await analyzeClientRequest(requestText);
+      const result = await analyzeClientRequest(textToAnalyze, {
+        conversationMeta,
+      });
       setSessionWorkspaceActive(true);
       setAnalysis(result);
       setRestoredFromStorage(false);
@@ -180,7 +237,11 @@ export default function App() {
   }
 
   function handleClearInput() {
-    setRequestText('');
+    if (inputMode === 'conversation') {
+      setConversationMessages([]);
+    } else {
+      setRequestText('');
+    }
     setValidationError(null);
     setRuntimeError(null);
     setCopyFeedback(null);
@@ -189,6 +250,8 @@ export default function App() {
   function handleNewAnalysis() {
     setSessionWorkspaceActive(false);
     setRequestText('');
+    setInputMode('single');
+    setConversationMessages([]);
     setAnalysis(null);
     setRestoredFromStorage(false);
     setValidationError(null);
@@ -207,6 +270,12 @@ export default function App() {
     }
     setSessionWorkspaceActive(true);
     setRequestText(savedWorkspace.rawRequest);
+    setInputMode(savedWorkspace.inputMode === 'conversation' ? 'conversation' : 'single');
+    setConversationMessages(
+      Array.isArray(savedWorkspace.conversationMessages)
+        ? savedWorkspace.conversationMessages
+        : []
+    );
     setAnalysis(savedWorkspace.analysis);
     setRestoredFromStorage(true);
     setValidationError(null);
@@ -226,6 +295,8 @@ export default function App() {
     removeStoredItem(STORAGE_KEYS.LAST_BRIEF);
     setSavedWorkspace(null);
     setRequestText('');
+    setInputMode('single');
+    setConversationMessages([]);
     setAnalysis(null);
     setRestoredFromStorage(false);
     setValidationError(null);
@@ -399,6 +470,10 @@ export default function App() {
                   fillHeight
                   value={requestText}
                   onChange={handleRequestChange}
+                  inputMode={inputMode}
+                  onInputModeChange={handleInputModeChange}
+                  conversationMessages={conversationMessages}
+                  onConversationMessagesChange={handleConversationMessagesChange}
                   onAnalyse={handleAnalyse}
                   onClear={handleClearInput}
                   onDismissError={() => setValidationError(null)}
@@ -432,6 +507,10 @@ export default function App() {
                   compact
                   value={requestText}
                   onChange={handleRequestChange}
+                  inputMode={inputMode}
+                  onInputModeChange={handleInputModeChange}
+                  conversationMessages={conversationMessages}
+                  onConversationMessagesChange={handleConversationMessagesChange}
                   onAnalyse={handleAnalyse}
                   onClear={handleClearInput}
                   onDismissError={() => setValidationError(null)}
@@ -504,6 +583,7 @@ export default function App() {
                       groupedFindings={viewModel.groupedFindings}
                       questions={analysis.questions}
                       rawRequest={analysis.rawRequest}
+                      conversationMeta={analysis.conversationMeta ?? null}
                       activeCategoryFilter={activeCategoryFilter}
                       onClearCategoryFilter={() => setActiveCategoryFilter(null)}
                       requestedOpenKey={requestedOpenKey}
@@ -541,6 +621,7 @@ export default function App() {
                   brief={analysis.generatedBrief}
                   questions={analysis.questions}
                   rawRequest={analysis.rawRequest}
+                  conversationMeta={analysis.conversationMeta ?? null}
                   onEditItem={handleEditBriefItem}
                   onResetItem={handleResetBriefItem}
                   onCopy={handleCopy}

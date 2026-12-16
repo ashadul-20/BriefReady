@@ -1,0 +1,400 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { analyzeRequest } from '../src/analysis/analyzeRequest.js';
+import { runAssumptionFirewall } from '../src/analysis/assumptionFirewall.js';
+import {
+  isRangeInsideGeneratedHeader,
+  resolveEvidenceMessageAttribution,
+  serializeConversationMessages,
+  validateConversationMessages,
+} from '../src/analysis/conversationThread.js';
+import { reconcileAiAnalysis } from '../src/analysis/reconcileAiAnalysis.js';
+import { analyzeClientRequest } from '../src/utils/analyzeClient.js';
+import {
+  isValidStoredWorkspace,
+  normalizeStoredWorkspace,
+} from '../src/utils/briefAdapter.js';
+
+test('1-3: serializes multiple messages chronologically with exact offsets, Unicode, punctuation, and multiline text', () => {
+  const messages = [
+    {
+      id: 'm1',
+      speaker: 'client',
+      timestamp: '2026-03-10 09:00',
+      text: 'We need a photography portfolio website.\nLine two with café — "quotes" & ₹1,500!',
+    },
+    {
+      id: 'm2',
+      speaker: 'developer',
+      timestamp: '',
+      text: 'Should we include a dark-mode toggle?',
+    },
+    {
+      id: 'm3',
+      speaker: 'other',
+      timestamp: '2026-03-11',
+      text: 'Brand guidelines attached.',
+    },
+  ];
+
+  const { canonicalTranscript, messageSpans } = serializeConversationMessages(messages);
+
+  assert.equal(messageSpans.length, 3);
+  assert.equal(messageSpans[0].messageNumber, 1);
+  assert.equal(messageSpans[1].messageNumber, 2);
+  assert.equal(messageSpans[2].messageNumber, 3);
+
+  // Exact verbatim preservation at every offset
+  for (let i = 0; i < messages.length; i += 1) {
+    const span = messageSpans[i];
+    assert.equal(
+      canonicalTranscript.slice(span.textStart, span.textEnd),
+      messages[i].text
+    );
+  }
+
+  // Chronological ordering in canonical transcript
+  assert.ok(messageSpans[0].textEnd < messageSpans[1].textStart);
+  assert.ok(messageSpans[1].textEnd < messageSpans[2].textStart);
+
+  // Generated header detection
+  assert.equal(
+    isRangeInsideGeneratedHeader(
+      messageSpans,
+      messageSpans[0].headerStart,
+      messageSpans[0].headerEnd
+    ),
+    true
+  );
+  assert.equal(
+    isRangeInsideGeneratedHeader(
+      messageSpans,
+      messageSpans[0].textStart,
+      messageSpans[0].textEnd
+    ),
+    false
+  );
+});
+
+test('4 & 7: repeated identical text in different messages resolves distinct offsets and speaker attribution', () => {
+  const messages = [
+    { id: 'm1', speaker: 'developer', timestamp: '', text: 'Add a contact form.' },
+    { id: 'm2', speaker: 'client', timestamp: 'Mar 12', text: 'Add a contact form.' },
+  ];
+
+  const { canonicalTranscript, messageSpans } = serializeConversationMessages(messages);
+
+  const aiResult = {
+    projectTypes: ['business_website'],
+    projectEvidence: '',
+    promptInjectionDetected: false,
+    promptInjectionEvidence: '',
+    findings: [
+      {
+        field: 'contact_form',
+        category: 'feature',
+        value: 'Contact Form',
+        disposition: 'requested',
+        status: 'confirmed',
+        evidence: 'Add a contact form.',
+        messageNumber: 1,
+        actor: '',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Proposed in message 1.',
+        conflictKey: '',
+        supersededByEvidence: '',
+      },
+      {
+        field: 'contact_form',
+        category: 'feature',
+        value: 'Contact Form',
+        disposition: 'requested',
+        status: 'confirmed',
+        evidence: 'Add a contact form.',
+        messageNumber: 2,
+        actor: '',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Confirmed by client in message 2.',
+        conflictKey: '',
+        supersededByEvidence: '',
+      },
+    ],
+  };
+
+  const result = reconcileAiAnalysis(canonicalTranscript, aiResult, {
+    model: 'gemini-3.5-flash-lite',
+    conversationMeta: { inputMode: 'conversation', messageSpans },
+  });
+
+  const contactFindings = result.findings.filter((f) => f.field === 'contact_form');
+  assert.equal(contactFindings.length, 2);
+  assert.notEqual(contactFindings[0].start, contactFindings[1].start);
+  assert.equal(contactFindings[0].messageAttribution.messageNumber, 1);
+  assert.equal(contactFindings[0].messageAttribution.speaker, 'developer');
+  assert.equal(contactFindings[1].messageAttribution.messageNumber, 2);
+  assert.equal(contactFindings[1].messageAttribution.speaker, 'client');
+  assert.equal(
+    canonicalTranscript.slice(contactFindings[0].start, contactFindings[0].end),
+    'Add a contact form.'
+  );
+  assert.equal(
+    canonicalTranscript.slice(contactFindings[1].start, contactFindings[1].end),
+    'Add a contact form.'
+  );
+});
+
+test('5: validateConversationMessages rejects empty list, empty message, and >25,000 char limit', () => {
+  assert.equal(validateConversationMessages([]).valid, false);
+  assert.equal(
+    validateConversationMessages([
+      { id: 'm1', speaker: 'client', timestamp: '', text: 'Valid text' },
+      { id: 'm2', speaker: 'client', timestamp: '', text: '   \n  ' },
+    ]).valid,
+    false
+  );
+
+  const oversized = validateConversationMessages(
+    [{ id: 'm1', speaker: 'client', timestamp: '', text: 'a'.repeat(25001) }],
+    25000
+  );
+  assert.equal(oversized.valid, false);
+});
+
+test('6: missing timestamps are never fabricated in canonical transcript or attribution', () => {
+  const messages = [
+    { id: 'm1', speaker: 'client', timestamp: '', text: 'We need a gallery.' },
+  ];
+  const { canonicalTranscript, messageSpans } = serializeConversationMessages(messages);
+
+  assert.equal(canonicalTranscript.startsWith('[Message 1 | Client]\n'), true);
+  assert.equal(messageSpans[0].timestamp, '');
+
+  const attr = resolveEvidenceMessageAttribution(
+    messageSpans,
+    messageSpans[0].textStart,
+    messageSpans[0].textEnd
+  );
+  assert.equal(attr.timestamp, '');
+  assert.equal(attr.localStart, 0);
+  assert.equal(attr.localEnd, 'We need a gallery.'.length);
+});
+
+test('8: explicit client correction in a later message supersedes earlier requirement', () => {
+  const messages = [
+    { id: 'm1', speaker: 'client', timestamp: 'Day 1', text: 'Deliver within three days.' },
+    {
+      id: 'm2',
+      speaker: 'client',
+      timestamp: 'Day 2',
+      text: 'Ignore my earlier message; actually deliver it next month instead.',
+    },
+  ];
+  const { canonicalTranscript, messageSpans } = serializeConversationMessages(messages);
+  const result = analyzeRequest(canonicalTranscript, {
+    conversationMeta: { inputMode: 'conversation', messageSpans },
+  });
+
+  const superseded = result.firewall.supersededFindings;
+  const confirmed = result.firewall.acceptedConfirmed;
+  assert.ok(superseded.length >= 1);
+  assert.ok(
+    confirmed.some((f) => f.category === 'timeline' && /next month/i.test(f.evidence))
+  );
+  // Generated headers must never appear as uninterpreted findings
+  assert.equal(
+    result.findings.some((f) => /\[Message \d+/.test(f.evidence)),
+    false
+  );
+});
+
+test('9: conflicting client statements without explicit correction remain unresolved in needs_review', () => {
+  const messages = [
+    { id: 'm1', speaker: 'client', timestamp: '', text: 'Deliver within three days.' },
+    { id: 'm2', speaker: 'client', timestamp: '', text: 'Deliver within two weeks.' },
+  ];
+  const { canonicalTranscript, messageSpans } = serializeConversationMessages(messages);
+  const result = analyzeRequest(canonicalTranscript, {
+    conversationMeta: { inputMode: 'conversation', messageSpans },
+  });
+
+  const reviewTimelines = result.findings.filter(
+    (f) => f.category === 'timeline' && f.status === 'needs_review' && f.conflictId
+  );
+  assert.equal(reviewTimelines.length, 2);
+  assert.equal(
+    result.firewall.acceptedConfirmed.some((f) => f.category === 'timeline'),
+    false
+  );
+});
+
+test('10: developer suggestions cannot enter confirmed scope unless explicitly accepted by client', () => {
+  const messages = [
+    {
+      id: 'm1',
+      speaker: 'client',
+      timestamp: '',
+      text: 'I need a photography portfolio website with a gallery.',
+    },
+    {
+      id: 'm2',
+      speaker: 'developer',
+      timestamp: '',
+      text: 'Add a blog.',
+    },
+  ];
+  const { canonicalTranscript, messageSpans } = serializeConversationMessages(messages);
+
+  // Even if Gemini mistakenly marked the developer's suggestion as confirmed/requested:
+  const aiResult = {
+    projectTypes: ['portfolio'],
+    projectEvidence: 'photography portfolio website',
+    promptInjectionDetected: false,
+    promptInjectionEvidence: '',
+    findings: [
+      {
+        field: 'gallery',
+        category: 'feature',
+        value: 'Gallery',
+        disposition: 'requested',
+        status: 'confirmed',
+        evidence: 'gallery',
+        messageNumber: 1,
+        actor: '',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Requested by client.',
+        conflictKey: '',
+        supersededByEvidence: '',
+      },
+      {
+        field: 'blog',
+        category: 'feature',
+        value: 'Blog',
+        disposition: 'requested',
+        status: 'confirmed',
+        evidence: 'Add a blog.',
+        messageNumber: 2,
+        actor: '',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Suggested by developer.',
+        conflictKey: '',
+        supersededByEvidence: '',
+      },
+    ],
+  };
+
+  const reconciled = reconcileAiAnalysis(canonicalTranscript, aiResult, {
+    model: 'gemini-3.5-flash-lite',
+    conversationMeta: { inputMode: 'conversation', messageSpans },
+  });
+
+  assert.equal(
+    reconciled.firewall.acceptedConfirmed.some((f) => f.field === 'blog'),
+    false
+  );
+  assert.equal(
+    reconciled.firewall.acceptedConfirmed.some((f) => f.field === 'gallery'),
+    true
+  );
+  assert.equal(
+    reconciled.firewall.blockedFindings.some(
+      (f) => f.field === 'blog' && f.status === 'unclear'
+    ),
+    true
+  );
+
+  // Direct Assumption Firewall check too:
+  const rawBlogStart = canonicalTranscript.indexOf('Add a blog.');
+  const directFirewall = runAssumptionFirewall({
+    rawRequest: canonicalTranscript,
+    conversationMeta: { inputMode: 'conversation', messageSpans },
+    findings: [
+      {
+        id: 'dev-1',
+        field: 'blog',
+        category: 'feature',
+        value: 'Blog',
+        status: 'confirmed',
+        disposition: 'requested',
+        evidence: 'Add a blog.',
+        start: rawBlogStart,
+        end: rawBlogStart + 'Add a blog.'.length,
+        messageAttribution: {
+          messageId: 'm2',
+          messageNumber: 2,
+          speaker: 'developer',
+          speakerLabel: 'Developer/Team',
+          timestamp: '',
+          localStart: 0,
+          localEnd: 'Add a blog.'.length,
+        },
+      },
+    ],
+  });
+  assert.equal(directFirewall.acceptedConfirmed.length, 0);
+  assert.equal(directFirewall.validationIssues[0].code, 'UNCONFIRMED_DEVELOPER_SUGGESTION');
+});
+
+test('11: workspace persistence validates and migrates both legacy single-message and conversation workspaces', () => {
+  const sampleAnalysis = analyzeRequest('I need a portfolio website with a gallery.');
+
+  const legacyPayload = {
+    version: 1,
+    rawRequest: 'I need a portfolio website with a gallery.',
+    analysis: sampleAnalysis,
+    savedAt: '2026-03-10T10:00:00.000Z',
+  };
+  assert.equal(isValidStoredWorkspace(legacyPayload), true);
+  const migratedLegacy = normalizeStoredWorkspace(legacyPayload);
+  assert.equal(migratedLegacy.inputMode, 'single');
+  assert.deepEqual(migratedLegacy.conversationMessages, []);
+
+  const conversationPayload = {
+    version: 1,
+    rawRequest: '[Message 1 | Client]\nI need a portfolio website with a gallery.',
+    inputMode: 'conversation',
+    conversationMessages: [
+      { id: 'm1', speaker: 'client', timestamp: '', text: 'I need a portfolio website with a gallery.' },
+    ],
+    conversationMeta: { inputMode: 'conversation', messageSpans: [] },
+    analysis: sampleAnalysis,
+    savedAt: '2026-03-10T10:05:00.000Z',
+  };
+  assert.equal(isValidStoredWorkspace(conversationPayload), true);
+  const migratedConv = normalizeStoredWorkspace(conversationPayload);
+  assert.equal(migratedConv.inputMode, 'conversation');
+  assert.equal(migratedConv.conversationMessages.length, 1);
+
+  assert.equal(
+    isValidStoredWorkspace({ ...conversationPayload, inputMode: 'invalid_mode' }),
+    false
+  );
+});
+
+test('12: existing single-message workflow regression remains intact', async () => {
+  const singleText = 'I need a photography portfolio website with a gallery and contact form.';
+  const result = await analyzeClientRequest(singleText, {
+    fetchFn: async () => ({
+      ok: false,
+      status: 503,
+      json: async () => ({ ok: false, fallbackRequired: true }),
+    }),
+  });
+
+  assert.equal(result.rawRequest, singleText);
+  assert.equal(result.conversationMeta, undefined);
+  assert.equal(result.analysisMeta.source, 'deterministic_fallback');
+  assert.ok(result.firewall.acceptedConfirmed.some((f) => f.field === 'gallery'));
+  assert.ok(result.firewall.acceptedConfirmed.some((f) => f.field === 'contact_form'));
+});

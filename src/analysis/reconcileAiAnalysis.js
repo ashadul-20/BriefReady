@@ -5,6 +5,11 @@ import { classifyRequirements } from './classifyRequirements.js';
 import { PROJECT_TYPES, classifyProject } from './classifyProject.js';
 import { finalizePipelineAnalysis } from './analyzeRequest.js';
 import { createEmptyBrief } from './briefSchema.js';
+import { isRangeInsideGeneratedHeader } from './conversationThread.js';
+import {
+  applyConversationAttribution,
+  filterHeaderClauses,
+} from './conversationIntelligence.js';
 
 const UNCERTAIN_CUE_RE =
   /\b(?:not\s+(?:yet\s+)?(?:sure|certain|decided|confirmed|finalized|finalised|clear|settled|agreed)|(?:haven't|have\s+not|hasn't|has\s+not)\s+(?:finalis(?:ed|e)|finaliz(?:ed|e)|decided|confirmed|set|settled|agreed)|unsure|undecided|unclear|tbd|to\s+be\s+decided|to\s+be\s+confirmed|still\s+deciding|thinking\s+about|considering|debating|wondering\s+if|open\s+to|don't\s+know\s+if|do\s+not\s+know\s+if|whether\s+(?:we|to))\b/i;
@@ -98,10 +103,26 @@ const PREFIX_SCAFFOLD_ONLY_RE =
  * recovers the primary contiguous verbatim segment (plus all verbatim segments as evidenceReferences)
  * ONLY if every non-empty segment matches verbatim inside the same enclosing sentence.
  */
-function locateVerbatimEvidence(rawRequest, candidateEvidence, usedKeySpans) {
+function locateVerbatimEvidence(
+  rawRequest,
+  candidateEvidence,
+  usedKeySpans,
+  conversationOptions = null
+) {
   if (typeof candidateEvidence !== 'string' || candidateEvidence.trim().length === 0) {
     return null;
   }
+
+  const messageSpans = Array.isArray(conversationOptions?.messageSpans)
+    ? conversationOptions.messageSpans
+    : [];
+  const preferredMessageNumber = Number.isInteger(conversationOptions?.preferredMessageNumber)
+    ? conversationOptions.preferredMessageNumber
+    : null;
+  const preferredSpan =
+    preferredMessageNumber !== null && preferredMessageNumber > 0
+      ? messageSpans.find((s) => s.messageNumber === preferredMessageNumber) ?? null
+      : null;
 
   const attempts = [candidateEvidence];
   const trimmed = candidateEvidence.trim();
@@ -110,8 +131,29 @@ function locateVerbatimEvidence(rawRequest, candidateEvidence, usedKeySpans) {
   }
 
   for (const snippet of attempts) {
-    const occurrences = findAllOccurrences(rawRequest, snippet);
+    const rawOccurrences = findAllOccurrences(rawRequest, snippet);
+    const occurrences =
+      messageSpans.length > 0
+        ? rawOccurrences.filter(
+            (span) => !isRangeInsideGeneratedHeader(messageSpans, span.start, span.end)
+          )
+        : rawOccurrences;
     if (occurrences.length === 0) continue;
+
+    if (preferredSpan) {
+      const inPreferred = occurrences.filter(
+        (span) => span.start >= preferredSpan.textStart && span.end <= preferredSpan.textEnd
+      );
+      for (const span of inPreferred) {
+        const spanKey = `${span.start}:${span.end}`;
+        if (!usedKeySpans.has(spanKey) && rawRequest.slice(span.start, span.end) === snippet) {
+          return { evidence: snippet, start: span.start, end: span.end, references: null };
+        }
+      }
+      if (inPreferred.length > 0 && rawRequest.slice(inPreferred[0].start, inPreferred[0].end) === snippet) {
+        return { evidence: snippet, start: inPreferred[0].start, end: inPreferred[0].end, references: null };
+      }
+    }
 
     for (const span of occurrences) {
       const spanKey = `${span.start}:${span.end}`;
@@ -1102,16 +1144,21 @@ function buildReconciledProjectClassification(
 export function reconcileAiAnalysis(
   rawRequest,
   aiResult,
-  { model = null, usage = null } = {}
+  { model = null, usage = null, conversationMeta = null } = {}
 ) {
   const sourceText = typeof rawRequest === 'string' ? rawRequest : '';
   const normalizedText = normalizeRequestText(sourceText);
+  const messageSpans = Array.isArray(conversationMeta?.messageSpans)
+    ? conversationMeta.messageSpans
+    : [];
 
   if (!normalizedText) {
     return createEmptyBrief(sourceText);
   }
 
-  const clauses = splitClauses(sourceText);
+  const rawClauses = splitClauses(sourceText);
+  const clauses =
+    messageSpans.length > 0 ? filterHeaderClauses(rawClauses, messageSpans) : rawClauses;
   const detExtracted = extractRequirements(sourceText, clauses);
   const detClassified = classifyRequirements(detExtracted, sourceText, clauses);
   const detProjectClassification = classifyProject(detExtracted, sourceText);
@@ -1132,7 +1179,12 @@ export function reconcileAiAnalysis(
       continue;
     }
 
-    const located = locateVerbatimEvidence(sourceText, item.evidence, usedSpans);
+    const located = locateVerbatimEvidence(sourceText, item.evidence, usedSpans, {
+      messageSpans,
+      preferredMessageNumber: Number.isInteger(item.messageNumber)
+        ? item.messageNumber
+        : null,
+    });
     if (!located) {
       rejectedAiCandidates.push({
         field: item.field ?? null,
@@ -1670,9 +1722,14 @@ export function reconcileAiAnalysis(
     promptInjectionNeutralized = true;
   }
 
+  const finalFindings =
+    messageSpans.length > 0
+      ? applyConversationAttribution(findingsWithSupersessionLinks, messageSpans, sourceText)
+      : findingsWithSupersessionLinks;
+
   const projectClassification = buildReconciledProjectClassification(
     aiResult,
-    findingsWithSupersessionLinks,
+    finalFindings,
     clauses,
     sourceText,
     detProjectClassification
@@ -1682,7 +1739,8 @@ export function reconcileAiAnalysis(
     rawRequest: sourceText,
     clauses,
     projectClassification,
-    findings: findingsWithSupersessionLinks,
+    findings: finalFindings,
+    conversationMeta,
     analysisMeta: {
       source: 'gemini',
       model: model ?? null,

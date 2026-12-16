@@ -768,6 +768,23 @@ export function isValidStoredWorkspace(stored) {
   if (stored.version !== 1 || typeof stored.rawRequest !== 'string') {
     return false;
   }
+  if (
+    stored.inputMode !== undefined &&
+    stored.inputMode !== 'single' &&
+    stored.inputMode !== 'conversation'
+  ) {
+    return false;
+  }
+  if (stored.conversationMessages !== undefined) {
+    if (
+      !Array.isArray(stored.conversationMessages) ||
+      stored.conversationMessages.some(
+        (m) => !m || typeof m !== 'object' || typeof m.text !== 'string'
+      )
+    ) {
+      return false;
+    }
+  }
   if (stored.analysis !== null) {
     if (
       typeof stored.analysis !== 'object' ||
@@ -781,4 +798,46 @@ export function isValidStoredWorkspace(stored) {
     }
   }
   return true;
+}
+
+/**
+ * Migrate and normalize a validated stored workspace payload (v1 single-message
+ * or conversation-enabled workspace) with safe defaults.
+ *
+ * @param {object} stored
+ * @returns {{
+ *   rawRequest: string,
+ *   analysis: object | null,
+ *   inputMode: 'single' | 'conversation',
+ *   conversationMessages: Array<object>,
+ *   conversationMeta: object | null,
+ *   savedAt: string | null
+ * } | null}
+ */
+export function normalizeStoredWorkspace(stored) {
+  if (!isValidStoredWorkspace(stored)) {
+    return null;
+  }
+
+  return {
+    rawRequest: stored.rawRequest,
+    analysis: stored.analysis,
+    inputMode: stored.inputMode === 'conversation' ? 'conversation' : 'single',
+    conversationMessages: Array.isArray(stored.conversationMessages)
+      ? stored.conversationMessages.map((msg, index) => ({
+          id:
+            typeof msg.id === 'string' && msg.id.trim().length > 0
+              ? msg.id
+              : `msg-${index + 1}`,
+          speaker: typeof msg.speaker === 'string' ? msg.speaker : 'client',
+          timestamp: typeof msg.timestamp === 'string' ? msg.timestamp : '',
+          text: msg.text,
+        }))
+      : [],
+    conversationMeta:
+      stored.conversationMeta && typeof stored.conversationMeta === 'object'
+        ? stored.conversationMeta
+        : stored.analysis?.conversationMeta ?? null,
+    savedAt: stored.savedAt ?? null,
+  };
 }

@@ -67,6 +67,7 @@ export function FindingsPanel({
   groupedFindings,
   questions = [],
   rawRequest,
+  conversationMeta = null,
   activeCategoryFilter = null,
   onClearCategoryFilter = null,
   requestedOpenKey = null,
@@ -334,6 +335,7 @@ export function FindingsPanel({
             <EvidenceViewer
               rawRequest={rawRequest}
               selectedFinding={selectedFinding}
+              conversationMeta={conversationMeta}
               onClearSelection={() => setSelectedFinding(null)}
             />
           </div>

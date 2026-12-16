@@ -14,6 +14,7 @@ export function BriefEditor({
   brief,
   questions,
   rawRequest = '',
+  conversationMeta = null,
   onEditItem,
   onResetItem,
   onCopy,
@@ -129,6 +130,7 @@ export function BriefEditor({
                   <EvidenceViewer
                     rawRequest={rawRequest}
                     selectedFinding={selectedOverviewEvidence}
+                    conversationMeta={conversationMeta}
                     onClearSelection={() => setSelectedOverviewEvidence(null)}
                   />
                 </div>

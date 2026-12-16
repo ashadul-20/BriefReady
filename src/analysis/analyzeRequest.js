@@ -10,6 +10,11 @@ import { generateQuestions } from './generateQuestions.js';
 import { prioritizeQuestions } from './impactPrioritizer.js';
 import { splitClauses } from './splitClauses.js';
 import { validateBriefOutput } from './validateBrief.js';
+import {
+  applyConversationAttribution,
+  filterHeaderClauses,
+  reconcileConversationCorrections,
+} from './conversationIntelligence.js';
 
 /**
  * Run downstream BriefReady pipeline stages cleanly from validated classification + findings.
@@ -30,6 +35,7 @@ export function finalizePipelineAnalysis({
   projectClassification,
   findings = [],
   analysisMeta = null,
+  conversationMeta = null,
 }) {
   const sourceText = typeof rawRequest === 'string' ? rawRequest : '';
   const normalizedText = normalizeRequestText(sourceText);
@@ -45,6 +51,7 @@ export function finalizePipelineAnalysis({
     findings,
     missing,
     rawRequest: sourceText,
+    conversationMeta,
   });
   const rawBrief = generateBrief({
     projectClassification,
@@ -81,6 +88,7 @@ export function finalizePipelineAnalysis({
     generatedBrief: validation.safeBrief,
     validation,
     analysisMeta: resolvedMeta,
+    ...(conversationMeta ? { conversationMeta } : {}),
   };
 }
 
@@ -93,24 +101,39 @@ export function finalizePipelineAnalysis({
  * @param {string} rawRequest
  * @returns {object}
  */
-export function analyzeRequest(rawRequest) {
+export function analyzeRequest(rawRequest, options = {}) {
   const sourceText = typeof rawRequest === 'string' ? rawRequest : '';
   const normalizedText = normalizeRequestText(sourceText);
   const brief = createEmptyBrief(sourceText);
+  const conversationMeta = options?.conversationMeta ?? null;
+  const messageSpans = Array.isArray(conversationMeta?.messageSpans)
+    ? conversationMeta.messageSpans
+    : [];
 
   if (!normalizedText) {
     return brief;
   }
 
-  const clauses = splitClauses(sourceText);
+  const rawClauses = splitClauses(sourceText);
+  const clauses =
+    messageSpans.length > 0 ? filterHeaderClauses(rawClauses, messageSpans) : rawClauses;
   const extractedFindings = extractRequirements(sourceText, clauses);
   const projectClassification = classifyProject(extractedFindings, sourceText);
-  const findings = classifyRequirements(extractedFindings, sourceText, clauses);
+  const classifiedFindings = classifyRequirements(extractedFindings, sourceText, clauses);
+  const findings =
+    messageSpans.length > 0
+      ? reconcileConversationCorrections(
+          applyConversationAttribution(classifiedFindings, messageSpans, sourceText),
+          messageSpans,
+          sourceText
+        )
+      : classifiedFindings;
 
   return finalizePipelineAnalysis({
     rawRequest: sourceText,
     clauses,
     projectClassification,
     findings,
+    conversationMeta,
   });
 }

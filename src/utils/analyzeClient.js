@@ -16,12 +16,12 @@ const DEFAULT_ENDPOINT = '/api/analyze';
  */
 export async function analyzeClientRequest(
   rawRequest,
-  { endpoint = DEFAULT_ENDPOINT, fetchFn = globalThis.fetch } = {}
+  { endpoint = DEFAULT_ENDPOINT, fetchFn = globalThis.fetch, conversationMeta = null } = {}
 ) {
   const sourceText = typeof rawRequest === 'string' ? rawRequest : '';
 
   const buildFallbackResult = (fallbackReason, fallbackCode = 'AI_UNAVAILABLE') => {
-    const fallbackResult = analyzeRequest(sourceText);
+    const fallbackResult = analyzeRequest(sourceText, { conversationMeta });
     return {
       ...fallbackResult,
       analysisMeta: {
@@ -57,6 +57,7 @@ export async function analyzeClientRequest(
       return reconcileAiAnalysis(sourceText, payload.aiResult, {
         model: payload.model ?? null,
         usage: payload.usage ?? null,
+        conversationMeta,
       });
     }
 
