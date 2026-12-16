@@ -3,11 +3,13 @@ import { ShieldIcon, StatusCategoryIcon } from './StatusIcons.jsx';
 
 export function AnalysisSummary({
   viewModel,
+  activeProjectTitle = null,
   activeCategoryFilter = null,
   onSelectCategoryFilter = null,
   onOpenSectionKey = null,
   onEditRequest = null,
   onNewAnalysis = null,
+  onOpenProjects = null,
 }) {
   if (!viewModel) {
     return null;
@@ -35,6 +37,25 @@ export function AnalysisSummary({
     excluded: counts.rejected ?? 0,
     superseded: counts.superseded ?? 0,
   };
+
+  const totalRequirements =
+    (counts.confirmed ?? 0) +
+    (counts.unclear ?? 0) +
+    (counts.missing ?? 0) +
+    (counts.rejected ?? 0) +
+    (counts.superseded ?? 0) +
+    (counts.deferred ?? 0) +
+    (counts.needsReview ?? 0);
+
+  const overviewBarSegments = [
+    { key: 'confirmed', label: 'Confirmed', count: counts.confirmed ?? 0, color: '#10B981' },
+    { key: 'unclear', label: 'Unclear', count: counts.unclear ?? 0, color: '#F59E0B' },
+    { key: 'missing', label: 'Missing', count: counts.missing ?? 0, color: '#3B82F6' },
+    { key: 'excluded', label: 'Excluded', count: counts.rejected ?? 0, color: '#EF4444' },
+    { key: 'superseded', label: 'Superseded', count: counts.superseded ?? 0, color: '#8B5CF6' },
+    { key: 'deferred', label: 'Deferred', count: counts.deferred ?? 0, color: '#06B6D4' },
+    { key: 'needsReview', label: 'Needs Review', count: counts.needsReview ?? 0, color: '#E11D48' },
+  ].filter((seg) => seg.count > 0);
 
   return (
     <section aria-labelledby="analysis-summary-heading" className="space-y-5">
@@ -71,7 +92,13 @@ export function AnalysisSummary({
               </span>
             </div>
             <p className="mt-0.5 text-xs text-slate-600 sm:text-sm">
-              Your project request has been analyzed and structured.
+              {activeProjectTitle ? (
+                <>
+                  <span className="font-semibold text-slate-800">{activeProjectTitle}</span>
+                  {' · '}
+                </>
+              ) : null}
+              <span>{totalRequirements} total extracted requirements across 7 verdict states.</span>
             </p>
           </div>
         </div>
@@ -92,6 +119,16 @@ export function AnalysisSummary({
                 />
               </svg>
               <span>Start New Analysis</span>
+            </button>
+          ) : null}
+
+          {onOpenProjects ? (
+            <button
+              type="button"
+              onClick={onOpenProjects}
+              className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 shadow-xs transition hover:border-indigo-200 hover:text-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 sm:min-h-[40px]"
+            >
+              My Projects
             </button>
           ) : null}
 
@@ -139,6 +176,47 @@ export function AnalysisSummary({
         >
           <span className="font-semibold">Local Deterministic Fallback active:</span>{' '}
           {analysisMeta.fallbackReason}
+        </div>
+      ) : null}
+
+      {/* Visual Project Overview Bar (all 7 verdict states, strictly real counts) */}
+      {totalRequirements > 0 ? (
+        <div className="rounded-2xl border border-slate-200/80 bg-white/90 px-4 py-3 shadow-xs">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-slate-700">
+              Visual Requirement Breakdown ({totalRequirements} total)
+            </span>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
+              {overviewBarSegments.map((seg) => (
+                <span key={seg.key} className="inline-flex items-center gap-1.5">
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: seg.color }}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {seg.label}: <strong className="text-slate-900">{seg.count}</strong>
+                  </span>
+                </span>
+              ))}
+            </div>
+          </div>
+          <div
+            className="flex h-2.5 w-full overflow-hidden rounded-full bg-slate-100"
+            role="img"
+            aria-label={`Requirement breakdown across ${totalRequirements} items`}
+          >
+            {overviewBarSegments.map((seg) => (
+              <div
+                key={seg.key}
+                style={{
+                  width: `${(seg.count / totalRequirements) * 100}%`,
+                  backgroundColor: seg.color,
+                }}
+                title={`${seg.label}: ${seg.count}`}
+              />
+            ))}
+          </div>
         </div>
       ) : null}
 

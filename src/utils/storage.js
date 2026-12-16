@@ -3,6 +3,9 @@ export const STORAGE_KEYS = {
   LAST_BRIEF: 'briefready.lastBrief',
   WORKSPACE: 'briefready.workspace',
   CLIENT_REVIEWS: 'briefready.clientReviews',
+  PROJECT_INDEX: 'briefready.projects.index',
+  PROJECT_RECORD_PREFIX: 'briefready.project.',
+  MIGRATION_V1_DONE: 'briefready.projects.migratedV1',
 };
 
 function resolveStorage(storage) {

@@ -1,5 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { DISTRIBUTION_CATEGORIES } from '../utils/chartDistribution.js';
+import {
+  STATUS_FILTER_OPTIONS,
+  filterGroupedFindings,
+} from '../utils/requirementFilter.js';
 import { EvidenceViewer } from './EvidenceViewer.jsx';
 import { RequirementCard } from './RequirementCard.jsx';
 import { ArrowRightIcon, ChevronIcon, StatusCategoryIcon } from './StatusIcons.jsx';
@@ -69,14 +74,18 @@ export function FindingsPanel({
   rawRequest,
   conversationMeta = null,
   activeCategoryFilter = null,
+  onSelectCategoryFilter = null,
   onClearCategoryFilter = null,
   requestedOpenKey = null,
   onClearRequestedOpenKey = null,
 }) {
   const [selectedFinding, setSelectedFinding] = useState(null);
+  const [searchQuery, setSearchQuery] = useState('');
   const [expandedKeys, setExpandedKeys] = useState(() =>
     getDefaultExpandedKeys(groupedFindings)
   );
+  const drawerCloseBtnRef = useRef(null);
+  const lastInvokerRef = useRef(null);
 
   // Sync accordion expansion when user filters from Donut Chart / Status Cards
   useEffect(() => {
@@ -95,20 +104,56 @@ export function FindingsPanel({
     onClearRequestedOpenKey?.();
   }, [requestedOpenKey, onClearRequestedOpenKey]);
 
-  // Close drawer cleanly on Escape
+  // Close drawer cleanly on Escape, lock body scroll, and manage/restore focus
   useEffect(() => {
-    if (!selectedFinding) return;
+    if (!selectedFinding) {
+      if (lastInvokerRef.current && typeof lastInvokerRef.current.focus === 'function') {
+        lastInvokerRef.current.focus();
+        lastInvokerRef.current = null;
+      }
+      return undefined;
+    }
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const focusTimer = setTimeout(() => {
+      drawerCloseBtnRef.current?.focus();
+    }, 0);
+
     function handleKeyDown(e) {
       if (e.key === 'Escape') {
         setSelectedFinding(null);
       }
     }
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+
+    return () => {
+      clearTimeout(focusTimer);
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [selectedFinding]);
 
+  function handleSelectEvidenceWithFocus(finding) {
+    if (finding && typeof document !== 'undefined') {
+      lastInvokerRef.current = document.activeElement;
+    }
+    setSelectedFinding(finding);
+  }
+
+  const {
+    filteredGroups,
+    totalMatchingCount,
+    hasSearch,
+    hasStatusFilter,
+  } = filterGroupedFindings(groupedFindings, {
+    query: searchQuery,
+    statusFilter: activeCategoryFilter,
+  });
+
   const secondaryVisible = SECONDARY_SECTIONS.filter(
-    (sec) => (groupedFindings?.[sec.groupKey] ?? []).length > 0
+    (sec) => (groupedFindings?.[sec.groupKey] ?? []).length > 0 || activeCategoryFilter === sec.key
   );
 
   const allSections = [...PRIMARY_SECTIONS, ...secondaryVisible];
@@ -205,11 +250,103 @@ export function FindingsPanel({
           </button>
         </div>
 
+        {/* Requirement Search & 7-Verdict Status Filter Bar */}
+        <div className="space-y-3 border-b border-slate-100 bg-slate-50/45 px-5 py-3.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[200px] flex-1">
+              <label htmlFor="requirement-search-input" className="sr-only">
+                Search requirements and source evidence
+              </label>
+              <input
+                id="requirement-search-input"
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search requirements, descriptions, or source evidence..."
+                className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-3.5 pr-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+              />
+              {searchQuery ? (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md px-1.5 py-0.5 text-xs font-bold text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  &times;
+                </button>
+              ) : null}
+            </div>
+
+            <span
+              role="status"
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 tabular-nums"
+            >
+              {totalMatchingCount} {totalMatchingCount === 1 ? 'result' : 'results'}
+            </span>
+          </div>
+
+          <div
+            role="group"
+            aria-label="Filter requirements by status"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            {STATUS_FILTER_OPTIONS.map((opt) => {
+              const isSelected =
+                opt.key === 'all'
+                  ? !activeCategoryFilter
+                  : activeCategoryFilter === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => {
+                    if (opt.key === 'all') {
+                      onClearCategoryFilter?.();
+                    } else if (onSelectCategoryFilter) {
+                      onSelectCategoryFilter(
+                        activeCategoryFilter === opt.key ? null : opt.key
+                      );
+                    }
+                  }}
+                  className={`min-h-[30px] rounded-full border px-2.5 py-1 text-[11px] font-semibold transition focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
+                    isSelected
+                      ? 'border-indigo-600 bg-indigo-600 text-white shadow-2xs'
+                      : 'border-slate-200 bg-white text-slate-600 hover:border-indigo-200 hover:text-indigo-700'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Expandable Accordion Categories */}
+        {totalMatchingCount === 0 && (hasSearch || hasStatusFilter) ? (
+          <div className="p-6 text-center">
+            <p className="text-sm font-semibold text-slate-800">
+              No matching requirements found
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              Try a different search keyword or clear your active status filter.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                onClearCategoryFilter?.();
+              }}
+              className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+            >
+              Clear search &amp; filters
+            </button>
+          </div>
+        ) : (
         <div className="divide-y divide-slate-100">
           {displayedSections.map((section) => {
-            const items = groupedFindings?.[section.groupKey] ?? [];
-            const isExpanded = expandedKeys.has(section.key);
+            const items = filteredGroups?.[section.groupKey] ?? [];
+            const isExpanded = hasSearch ? items.length > 0 : expandedKeys.has(section.key);
             const panelId = `overview-panel-${section.key}`;
             const headerId = `overview-trigger-${section.key}`;
 
@@ -278,7 +415,7 @@ export function FindingsPanel({
                                 badgeVariant={section.badgeVariant}
                                 relatedQuestion={questionByFindingId.get(item.id) ?? null}
                                 selectedEvidence={selectedFinding}
-                                onSelectEvidence={setSelectedFinding}
+                                onSelectEvidence={handleSelectEvidenceWithFocus}
                               />
                             ))}
                           </div>
@@ -291,56 +428,61 @@ export function FindingsPanel({
             );
           })}
         </div>
+        )}
       </section>
 
-      {/* Real Source Evidence Slide-Over Drawer (opens when user clicks "Inspect Evidence") */}
-      {selectedFinding ? (
-        <div
-          className="fixed inset-0 z-50 flex justify-end"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Original Client Evidence Inspection"
-        >
-          <button
-            type="button"
-            aria-label="Close evidence drawer"
-            onClick={() => setSelectedFinding(null)}
-            className="fixed inset-0 bg-slate-950/35 backdrop-blur-[1px]"
-          />
-          <div className="relative z-10 flex h-full w-full max-w-lg flex-col overflow-y-auto border-l border-slate-200 bg-[#F4F5FB] p-4 shadow-2xl sm:p-5">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold uppercase tracking-wider text-indigo-700">
-                Source Evidence Traceability
-              </span>
+      {/* Real Source Evidence Slide-Over Drawer (portaled to document.body above mobile navbar) */}
+      {selectedFinding && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-[60] flex justify-end"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Original Client Evidence Inspection"
+            >
               <button
                 type="button"
+                aria-label="Close evidence drawer"
                 onClick={() => setSelectedFinding(null)}
-                className="min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 sm:min-h-0"
-              >
-                Close &times;
-              </button>
-            </div>
+                className="fixed inset-0 bg-slate-950/40 backdrop-blur-[1px]"
+              />
+              <div className="relative z-10 flex h-full w-full max-w-lg flex-col overflow-y-auto border-l border-slate-200 bg-[#F4F5FB] p-4 shadow-2xl sm:p-5">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-indigo-700">
+                    Source Evidence Traceability
+                  </span>
+                  <button
+                    ref={drawerCloseBtnRef}
+                    type="button"
+                    onClick={() => setSelectedFinding(null)}
+                    className="min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 sm:min-h-0"
+                  >
+                    Close &times;
+                  </button>
+                </div>
 
-            <div className="mb-3 rounded-xl border border-indigo-200/80 bg-white p-3.5 shadow-xs">
-              <p className="text-xs font-semibold text-slate-900">
-                {selectedFinding.value || selectedFinding.field}
-              </p>
-              {selectedFinding.reason ? (
-                <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                  {selectedFinding.reason}
-                </p>
-              ) : null}
-            </div>
+                <div className="mb-3 rounded-xl border border-indigo-200/80 bg-white p-3.5 shadow-xs">
+                  <p className="text-xs font-semibold text-slate-900">
+                    {selectedFinding.value || selectedFinding.field}
+                  </p>
+                  {selectedFinding.reason ? (
+                    <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                      {selectedFinding.reason}
+                    </p>
+                  ) : null}
+                </div>
 
-            <EvidenceViewer
-              rawRequest={rawRequest}
-              selectedFinding={selectedFinding}
-              conversationMeta={conversationMeta}
-              onClearSelection={() => setSelectedFinding(null)}
-            />
-          </div>
-        </div>
-      ) : null}
+                <EvidenceViewer
+                  rawRequest={rawRequest}
+                  selectedFinding={selectedFinding}
+                  conversationMeta={conversationMeta}
+                  onClearSelection={() => setSelectedFinding(null)}
+                />
+              </div>
+            </div>,
+            document.body
+          )
+        : null}
     </>
   );
 }

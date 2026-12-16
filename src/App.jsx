@@ -8,6 +8,7 @@ import { DeveloperFeedbackPanel } from './components/DeveloperFeedbackPanel.jsx'
 import { ErrorState } from './components/ErrorState.jsx';
 import { FindingsPanel } from './components/FindingsPanel.jsx';
 import { LoadingState } from './components/LoadingState.jsx';
+import { ProjectsPanel } from './components/ProjectsPanel.jsx';
 import { QuestionsPanel } from './components/QuestionsPanel.jsx';
 import { RequestInputPanel } from './components/RequestInputPanel.jsx';
 import { RequirementsDonutChart } from './components/RequirementsDonutChart.jsx';
@@ -33,6 +34,14 @@ import {
   parseClientReviewLocation,
   saveStoredOwnerReview,
 } from './utils/reviewClient.js';
+import {
+  deleteProjectFromLibrary,
+  loadProjectLibrary,
+  loadProjectRecord,
+  renameProjectInLibrary,
+  saveProjectToLibrary,
+  setActiveProjectId as persistActiveProjectId,
+} from './utils/projectStore.js';
 import { copyToClipboard } from './utils/clipboard.js';
 import {
   STORAGE_KEYS,
@@ -65,17 +74,30 @@ function setSessionWorkspaceActive(active) {
 }
 
 function loadInitialWorkspace() {
-  const stored = readStoredJson(STORAGE_KEYS.WORKSPACE, null);
-  const normalized = normalizeStoredWorkspace(stored);
-  const validStored = normalized && normalized.analysis ? normalized : null;
+  const library = loadProjectLibrary();
+  const activeRecord = library.activeProjectId
+    ? loadProjectRecord(library.activeProjectId)
+    : null;
 
-  if (validStored && isSessionWorkspaceActive()) {
+  const fallbackLegacy = !activeRecord
+    ? normalizeStoredWorkspace(readStoredJson(STORAGE_KEYS.WORKSPACE, null))
+    : null;
+
+  const candidate = activeRecord || (fallbackLegacy?.analysis ? fallbackLegacy : null);
+
+  if (candidate && isSessionWorkspaceActive()) {
     return {
-      rawRequest: validStored.rawRequest,
-      analysis: validStored.analysis,
-      inputMode: validStored.inputMode,
-      conversationMessages: validStored.conversationMessages,
-      savedWorkspace: validStored,
+      rawRequest: candidate.rawRequest,
+      analysis: candidate.analysis,
+      inputMode: candidate.inputMode === 'conversation' ? 'conversation' : 'single',
+      conversationMessages: Array.isArray(candidate.conversationMessages)
+        ? candidate.conversationMessages
+        : [],
+      activeProjectId: activeRecord ? activeRecord.id : null,
+      activeProjectTitle: activeRecord ? activeRecord.title : '',
+      projects: library.projects,
+      storageError: library.migrationError,
+      savedWorkspace: candidate,
       restoredFromStorage: true,
     };
   }
@@ -85,7 +107,11 @@ function loadInitialWorkspace() {
     analysis: null,
     inputMode: 'single',
     conversationMessages: [],
-    savedWorkspace: validStored,
+    activeProjectId: null,
+    activeProjectTitle: '',
+    projects: library.projects,
+    storageError: library.migrationError,
+    savedWorkspace: candidate,
     restoredFromStorage: false,
   };
 }
@@ -93,6 +119,12 @@ function loadInitialWorkspace() {
 export default function App() {
   const [clientReviewRoute] = useState(() => parseClientReviewLocation());
   const [initialWorkspace] = useState(loadInitialWorkspace);
+  const [projects, setProjects] = useState(initialWorkspace.projects);
+  const [activeProjectId, setActiveProjectId] = useState(initialWorkspace.activeProjectId);
+  const [activeProjectTitle, setActiveProjectTitle] = useState(
+    initialWorkspace.activeProjectTitle
+  );
+  const [storageError, setStorageError] = useState(initialWorkspace.storageError);
   const [requestText, setRequestText] = useState(initialWorkspace.rawRequest);
   const [inputMode, setInputMode] = useState(initialWorkspace.inputMode);
   const [conversationMessages, setConversationMessages] = useState(
@@ -150,7 +182,32 @@ export default function App() {
       analysis: payload.analysis,
       savedAt: payload.savedAt,
     });
-  }, [requestText, inputMode, conversationMessages, analysis]);
+
+    const saved = saveProjectToLibrary({
+      id: activeProjectId,
+      title: activeProjectTitle || null,
+      rawRequest: requestText,
+      inputMode,
+      conversationMessages,
+      conversationMeta: analysis.conversationMeta ?? null,
+      analysis,
+    });
+
+    if (!saved.ok) {
+      setStorageError(saved.error);
+    } else {
+      setStorageError(null);
+      if (!activeProjectId && saved.project?.id) {
+        setActiveProjectId(saved.project.id);
+      }
+      if (!activeProjectTitle && saved.project?.title) {
+        setActiveProjectTitle(saved.project.title);
+      }
+      if (Array.isArray(saved.projects)) {
+        setProjects(saved.projects);
+      }
+    }
+  }, [requestText, inputMode, conversationMessages, analysis, activeProjectId, activeProjectTitle]);
 
   useEffect(() => {
     if (!copyFeedback) {
@@ -264,6 +321,8 @@ export default function App() {
 
   function handleNewAnalysis() {
     setSessionWorkspaceActive(false);
+    setActiveProjectId(null);
+    setActiveProjectTitle('');
     setRequestText('');
     setInputMode('single');
     setConversationMessages([]);
@@ -279,9 +338,78 @@ export default function App() {
     setActiveNav('home');
   }
 
+  function handleOpenProject(projectId) {
+    const record = loadProjectRecord(projectId);
+    if (!record) {
+      setStorageError('Unable to load the selected project from local storage.');
+      return;
+    }
+    persistActiveProjectId(record.id);
+    setSessionWorkspaceActive(true);
+    setActiveProjectId(record.id);
+    setActiveProjectTitle(record.title);
+    setRequestText(record.rawRequest);
+    setInputMode(record.inputMode === 'conversation' ? 'conversation' : 'single');
+    setConversationMessages(
+      Array.isArray(record.conversationMessages) ? record.conversationMessages : []
+    );
+    setAnalysis(record.analysis);
+    setRestoredFromStorage(true);
+    setStorageError(null);
+    setValidationError(null);
+    setRuntimeError(null);
+    setIsEditingRequest(false);
+    setActiveCategoryFilter(null);
+    setRequestedOpenKey(null);
+    setCopyFeedback(null);
+    setActiveTab('findings');
+    setActiveNav('home');
+  }
+
+  function handleRenameProject(projectId, nextTitle) {
+    const res = renameProjectInLibrary(projectId, nextTitle);
+    if (!res.ok) {
+      setStorageError(res.error);
+      return res;
+    }
+    setStorageError(null);
+    if (Array.isArray(res.projects)) {
+      setProjects(res.projects);
+    }
+    if (projectId === activeProjectId && res.project?.title) {
+      setActiveProjectTitle(res.project.title);
+    }
+    return res;
+  }
+
+  function handleDeleteProject(projectId) {
+    const res = deleteProjectFromLibrary(projectId);
+    if (!res.ok) {
+      setStorageError(res.error);
+      return;
+    }
+    setStorageError(null);
+    setProjects(res.projects);
+    if (projectId === activeProjectId) {
+      setSessionWorkspaceActive(false);
+      setActiveProjectId(null);
+      setActiveProjectTitle('');
+      setRequestText('');
+      setInputMode('single');
+      setConversationMessages([]);
+      setAnalysis(null);
+      setRestoredFromStorage(false);
+    }
+  }
+
   function handleResumeSavedWorkspace() {
     if (!savedWorkspace?.analysis) {
       return;
+    }
+    if (savedWorkspace.id) {
+      persistActiveProjectId(savedWorkspace.id);
+      setActiveProjectId(savedWorkspace.id);
+      setActiveProjectTitle(savedWorkspace.title || '');
     }
     setSessionWorkspaceActive(true);
     setRequestText(savedWorkspace.rawRequest);
@@ -304,11 +432,19 @@ export default function App() {
   }
 
   function handleClearProject() {
+    if (activeProjectId) {
+      const res = deleteProjectFromLibrary(activeProjectId);
+      if (res.ok) {
+        setProjects(res.projects);
+      }
+    }
     setSessionWorkspaceActive(false);
     removeStoredItem(STORAGE_KEYS.WORKSPACE);
     removeStoredItem(STORAGE_KEYS.DRAFT_REQUEST);
     removeStoredItem(STORAGE_KEYS.LAST_BRIEF);
     setSavedWorkspace(null);
+    setActiveProjectId(null);
+    setActiveProjectTitle('');
     setRequestText('');
     setInputMode('single');
     setConversationMessages([]);
@@ -391,7 +527,7 @@ export default function App() {
 
   function handleSelectNav(navId) {
     setActiveNav(navId);
-    if (navId === 'home') {
+    if (navId === 'home' || navId === 'projects') {
       setModalPanel(null);
     } else {
       setModalPanel(navId);
@@ -415,7 +551,8 @@ export default function App() {
     setActiveTab('findings');
   }
 
-  const isOpeningWorkspace = !analysis && !isAnalysing;
+  const isProjectsView = activeNav === 'projects';
+  const isOpeningWorkspace = !isProjectsView && !analysis && !isAnalysing;
 
   if (clientReviewRoute?.reviewId) {
     return (
@@ -483,6 +620,29 @@ export default function App() {
             />
           ) : null}
 
+          {storageError ? (
+            <div
+              role="alert"
+              className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800"
+            >
+              {storageError}
+            </div>
+          ) : null}
+
+          {isProjectsView ? (
+            <ProjectsPanel
+              projects={projects}
+              activeProjectId={activeProjectId}
+              hasActiveAnalysis={Boolean(analysis)}
+              storageError={storageError}
+              onOpenProject={handleOpenProject}
+              onCreateNewProject={handleNewAnalysis}
+              onRenameProject={handleRenameProject}
+              onDeleteProject={handleDeleteProject}
+              onBackToActiveBrief={() => setActiveNav('home')}
+            />
+          ) : null}
+
           {isOpeningWorkspace ? (
             <div className="flex flex-1 flex-col gap-4 lg:min-h-0">
               {/* Simple, Strong Top-Left Hero */}
@@ -540,14 +700,15 @@ export default function App() {
             </div>
           ) : null}
 
-          {isAnalysing ? (
+          {!isProjectsView && isAnalysing ? (
             <LoadingState message="Making sense of your client's request" />
           ) : null}
 
-          {analysis && !isAnalysing && viewModel ? (
+          {!isProjectsView && analysis && !isAnalysing && viewModel ? (
             <div className="space-y-5">
               <AnalysisSummary
                 viewModel={viewModel}
+                activeProjectTitle={activeProjectTitle}
                 activeCategoryFilter={activeCategoryFilter}
                 onSelectCategoryFilter={(key) => {
                   setActiveCategoryFilter(key);
@@ -556,6 +717,7 @@ export default function App() {
                 onOpenSectionKey={handleOpenSecondarySection}
                 onEditRequest={() => setIsEditingRequest((prev) => !prev)}
                 onNewAnalysis={handleNewAnalysis}
+                onOpenProjects={() => handleSelectNav('projects')}
               />
 
               {isEditingRequest ? (
@@ -654,6 +816,10 @@ export default function App() {
                       rawRequest={analysis.rawRequest}
                       conversationMeta={analysis.conversationMeta ?? null}
                       activeCategoryFilter={activeCategoryFilter}
+                      onSelectCategoryFilter={(key) => {
+                        setActiveCategoryFilter(key);
+                        setActiveTab('findings');
+                      }}
                       onClearCategoryFilter={() => setActiveCategoryFilter(null)}
                       requestedOpenKey={requestedOpenKey}
                       onClearRequestedOpenKey={() => setRequestedOpenKey(null)}
