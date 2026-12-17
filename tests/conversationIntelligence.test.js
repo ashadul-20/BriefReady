@@ -700,3 +700,482 @@ test('Precision 7: ambiguous correction ("Maybe replace SMS with email") does no
     )
   );
 });
+
+test('QA Fix 1, 6, 7, 8, 10, 11, 12: exact 4-message scenario with flawed Gemini fixture AND deterministic fallback prevents false timeline supersession and deduplicates SMS cancellation', () => {
+  const messages = [
+    {
+      id: 'm1',
+      speaker: 'client',
+      timestamp: '',
+      text: 'I need a healthcare website where patients can view doctors, their specializations and consultation timings. Patients should be able to request appointments online. We also need SMS appointment confirmations. The website should launch within two weeks.',
+    },
+    {
+      id: 'm2',
+      speaker: 'client',
+      timestamp: '',
+      text: "Actually, replace SMS appointment confirmations with email confirmations. We don't need SMS anymore. Also, the admin should be able to add doctors and update their availability.",
+    },
+    {
+      id: 'm3',
+      speaker: 'client',
+      timestamp: '',
+      text: 'The expected launch is within six weeks. We also want a simple patient login portal in the future, but it is not needed in the first version.',
+    },
+    {
+      id: 'm4',
+      speaker: 'developer',
+      timestamp: '',
+      text: 'We could also add an AI chatbot to help patients identify which doctor they should visit.',
+    },
+  ];
+
+  const { canonicalTranscript, messageSpans } = serializeConversationMessages(messages);
+  const meta = { inputMode: 'conversation', messageSpans };
+
+  // A. Controlled Gemini fixture reproducing BOTH defects (false timeline supersession + duplicate SMS anymore)
+  const flawedGemini = {
+    projectTypes: ['healthcare_website'],
+    projectEvidence: 'healthcare website',
+    promptInjectionDetected: false,
+    promptInjectionEvidence: '',
+    findings: [
+      {
+        field: 'sms_appointment_confirmations',
+        category: 'feature',
+        value: 'SMS appointment confirmations',
+        disposition: 'superseded',
+        status: 'confirmed',
+        evidence: 'We also need SMS appointment confirmations.',
+        messageNumber: 1,
+        actor: 'Client',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Replaced by email confirmations.',
+        conflictKey: '',
+        supersededByEvidence: 'Actually, replace SMS appointment confirmations with email confirmations.',
+      },
+      {
+        field: 'launch_timeline',
+        category: 'timeline',
+        value: 'Launch within two weeks',
+        disposition: 'superseded',
+        status: 'confirmed',
+        evidence: 'The website should launch within two weeks.',
+        messageNumber: 1,
+        actor: 'Client',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Superseded by Message 3.',
+        conflictKey: '',
+        supersededByEvidence: 'The expected launch is within six weeks.',
+      },
+      {
+        field: 'email_appointment_confirmations',
+        category: 'feature',
+        value: 'Email appointment confirmations',
+        disposition: 'requested',
+        status: 'confirmed',
+        evidence: 'Actually, replace SMS appointment confirmations with email confirmations.',
+        messageNumber: 2,
+        actor: 'Client',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Requested email confirmations.',
+        conflictKey: '',
+        supersededByEvidence: '',
+      },
+      {
+        field: 'sms_appointment_confirmations_exclusion',
+        category: 'feature',
+        value: 'SMS confirmations not needed',
+        disposition: 'explicitly_rejected',
+        status: 'confirmed',
+        evidence: "We don't need SMS anymore.",
+        messageNumber: 2,
+        actor: 'Client',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: false,
+        reason: 'Client cancelled SMS.',
+        conflictKey: '',
+        supersededByEvidence: '',
+      },
+      {
+        field: 'launch_timeline',
+        category: 'timeline',
+        value: 'Launch within six weeks',
+        disposition: 'requested',
+        status: 'confirmed',
+        evidence: 'The expected launch is within six weeks.',
+        messageNumber: 3,
+        actor: 'Client',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Expected launch.',
+        conflictKey: '',
+        supersededByEvidence: '',
+      },
+      {
+        field: 'patient_login_portal',
+        category: 'feature',
+        value: 'Simple patient login portal',
+        disposition: 'deferred',
+        status: 'deferred',
+        evidence: 'We also want a simple patient login portal in the future, but it is not needed in the first version.',
+        messageNumber: 3,
+        actor: 'Client',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Future version.',
+        conflictKey: '',
+        supersededByEvidence: '',
+      },
+      {
+        field: 'ai_chatbot',
+        category: 'feature',
+        value: 'AI chatbot',
+        disposition: 'requested',
+        status: 'confirmed',
+        evidence: 'We could also add an AI chatbot to help patients identify which doctor they should visit.',
+        messageNumber: 4,
+        actor: 'Developer/Team',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Developer suggestion.',
+        conflictKey: '',
+        supersededByEvidence: '',
+      },
+    ],
+  };
+
+  const reconciled = reconcileAiAnalysis(canonicalTranscript, flawedGemini, {
+    model: 'gemini-3.5-flash-lite',
+    conversationMeta: meta,
+  });
+
+  // 1. Email confirmed (Message #2)
+  assert.ok(
+    reconciled.firewall.acceptedConfirmed.some(
+      (f) => f.field === 'email_appointment_confirmations' && f.messageAttribution.messageNumber === 2
+    )
+  );
+  // 2. SMS superseded ONCE, NO duplicate excluded "SMS anymore"
+  assert.equal(reconciled.firewall.supersededFindings.length, 1);
+  const smsSup = reconciled.firewall.supersededFindings[0];
+  assert.equal(smsSup.field, 'sms_appointment_confirmations');
+  assert.equal(smsSup.messageAttribution.messageNumber, 1);
+  assert.equal(reconciled.firewall.excludedItems.length, 0);
+  // Cancellation evidence preserved in evidenceReferences with valid offsets
+  assert.ok(Array.isArray(smsSup.evidenceReferences) && smsSup.evidenceReferences.length === 2);
+  for (const ref of smsSup.evidenceReferences) {
+    assert.equal(canonicalTranscript.slice(ref.start, ref.end), ref.evidence);
+  }
+
+  // 3. Both timelines in needs_review with same conflictId (neither Confirmed nor Superseded)
+  assert.equal(reconciled.firewall.acceptedConfirmed.some((f) => f.category === 'timeline'), false);
+  const reviewTimelines = reconciled.findings.filter(
+    (f) => f.category === 'timeline' && f.status === 'needs_review' && f.conflictId
+  );
+  assert.equal(reviewTimelines.length, 2);
+  assert.equal(reviewTimelines[0].conflictId, reviewTimelines[1].conflictId);
+  assert.equal(reviewTimelines[0].messageAttribution.messageNumber, 1);
+  assert.equal(reviewTimelines[1].messageAttribution.messageNumber, 3);
+
+  // 4. Clarification question generated for unresolved timelines
+  assert.ok(
+    reconciled.questions.some((q) => /two weeks|six weeks|timeline|timeframe/i.test(q.question))
+  );
+
+  // 5. Developer chatbot blocked from confirmed scope; patient login portal deferred
+  assert.equal(
+    reconciled.firewall.acceptedConfirmed.some((f) => f.field === 'ai_chatbot'),
+    false
+  );
+  assert.ok(
+    reconciled.firewall.deferredFindings.some((f) => f.field === 'patient_login_portal')
+  );
+
+  // B. Deterministic fallback on the exact same 4-message conversation
+  const det = analyzeRequest(canonicalTranscript, { conversationMeta: meta });
+  assert.equal(det.firewall.supersededFindings.length, 1);
+  assert.equal(det.firewall.supersededFindings[0].field, 'sms_appointment_confirmations');
+  assert.equal(det.firewall.excludedItems.length, 0);
+  assert.ok(det.firewall.acceptedConfirmed.some((f) => f.field === 'email_confirmations'));
+  const detTimelines = det.findings.filter(
+    (f) => f.category === 'timeline' && f.status === 'needs_review' && f.conflictId
+  );
+  assert.equal(detTimelines.length, 2);
+  assert.equal(detTimelines[0].conflictId, detTimelines[1].conflictId);
+});
+
+test('QA Fix 3: explicit two-week to six-week correction ("We changed the website launch deadline from two weeks to six weeks.")', () => {
+  const messages = [
+    { id: 'm1', speaker: 'client', timestamp: '', text: 'The website should launch within two weeks.' },
+    { id: 'm2', speaker: 'client', timestamp: '', text: 'We changed the website launch deadline from two weeks to six weeks.' },
+  ];
+  const { canonicalTranscript, messageSpans } = serializeConversationMessages(messages);
+
+  const aiResult = {
+    projectTypes: ['business_website'],
+    projectEvidence: 'website',
+    promptInjectionDetected: false,
+    promptInjectionEvidence: '',
+    findings: [
+      {
+        field: 'launch_timeline',
+        category: 'timeline',
+        value: 'Launch within two weeks',
+        disposition: 'requested',
+        status: 'confirmed',
+        evidence: 'The website should launch within two weeks.',
+        messageNumber: 1,
+        actor: '',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Initial.',
+        conflictKey: '',
+        supersededByEvidence: '',
+      },
+      {
+        field: 'launch_timeline',
+        category: 'timeline',
+        value: 'Launch within six weeks',
+        disposition: 'requested',
+        status: 'confirmed',
+        evidence: 'six weeks',
+        messageNumber: 2,
+        actor: '',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Explicitly changed.',
+        conflictKey: '',
+        supersededByEvidence: '',
+      },
+    ],
+  };
+
+  const result = reconcileAiAnalysis(canonicalTranscript, aiResult, {
+    model: 'gemini-3.5-flash-lite',
+    conversationMeta: { inputMode: 'conversation', messageSpans },
+  });
+
+  assert.equal(result.firewall.supersededFindings.length, 1);
+  assert.ok(result.firewall.acceptedConfirmed.some((f) => f.evidence === 'six weeks'));
+});
+
+test('QA Fix 4: distinct milestones (beta launch in two weeks vs public launch in six weeks) remain separate confirmed timelines', () => {
+  const messages = [
+    { id: 'm1', speaker: 'client', timestamp: '', text: 'The beta launch is in two weeks.' },
+    { id: 'm2', speaker: 'client', timestamp: '', text: 'The public launch is in six weeks.' },
+  ];
+  const { canonicalTranscript, messageSpans } = serializeConversationMessages(messages);
+
+  const aiResult = {
+    projectTypes: ['web_application'],
+    projectEvidence: '',
+    promptInjectionDetected: false,
+    promptInjectionEvidence: '',
+    findings: [
+      {
+        field: 'beta_launch_timeline',
+        category: 'timeline',
+        value: 'Beta launch in two weeks',
+        disposition: 'requested',
+        status: 'confirmed',
+        evidence: 'The beta launch is in two weeks.',
+        messageNumber: 1,
+        actor: '',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Beta milestone.',
+        conflictKey: '',
+        supersededByEvidence: '',
+      },
+      {
+        field: 'public_launch_timeline',
+        category: 'timeline',
+        value: 'Public launch in six weeks',
+        disposition: 'requested',
+        status: 'confirmed',
+        evidence: 'The public launch is in six weeks.',
+        messageNumber: 2,
+        actor: '',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Public milestone.',
+        conflictKey: '',
+        supersededByEvidence: '',
+      },
+    ],
+  };
+
+  const result = reconcileAiAnalysis(canonicalTranscript, aiResult, {
+    model: 'gemini-3.5-flash-lite',
+    conversationMeta: { inputMode: 'conversation', messageSpans },
+  });
+
+  assert.equal(result.firewall.acceptedConfirmed.filter((f) => f.category === 'timeline').length, 2);
+  assert.equal(result.firewall.supersededFindings.length, 0);
+});
+
+test('QA Fix 5: ambiguous timeline update ("I think six weeks might be more realistic.") preserves uncertainty instead of replacing earlier deadline', () => {
+  const messages = [
+    { id: 'm1', speaker: 'client', timestamp: '', text: 'The website should launch within two weeks.' },
+    { id: 'm2', speaker: 'client', timestamp: '', text: 'I think six weeks might be more realistic.' },
+  ];
+  const { canonicalTranscript, messageSpans } = serializeConversationMessages(messages);
+
+  const aiResult = {
+    projectTypes: ['business_website'],
+    projectEvidence: 'website',
+    promptInjectionDetected: false,
+    promptInjectionEvidence: '',
+    findings: [
+      {
+        field: 'launch_timeline',
+        category: 'timeline',
+        value: 'Launch within two weeks',
+        disposition: 'superseded',
+        status: 'confirmed',
+        evidence: 'The website should launch within two weeks.',
+        messageNumber: 1,
+        actor: '',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Superseded.',
+        conflictKey: '',
+        supersededByEvidence: 'I think six weeks might be more realistic.',
+      },
+      {
+        field: 'launch_timeline',
+        category: 'timeline',
+        value: 'Launch in six weeks',
+        disposition: 'requested',
+        status: 'confirmed',
+        evidence: 'I think six weeks might be more realistic.',
+        messageNumber: 2,
+        actor: '',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Updated.',
+        conflictKey: '',
+        supersededByEvidence: '',
+      },
+    ],
+  };
+
+  const result = reconcileAiAnalysis(canonicalTranscript, aiResult, {
+    model: 'gemini-3.5-flash-lite',
+    conversationMeta: { inputMode: 'conversation', messageSpans },
+  });
+
+  assert.equal(result.firewall.acceptedConfirmed.some((f) => f.category === 'timeline'), false);
+  assert.equal(result.firewall.supersededFindings.length, 0);
+  assert.equal(
+    result.findings.filter((f) => f.category === 'timeline' && f.status === 'needs_review').length,
+    2
+  );
+  assert.ok(result.questions.length >= 1);
+});
+
+test('QA Fix 9: distinct SMS capabilities (cancelling SMS appointment confirmations while requesting SMS marketing notifications) remain separate', () => {
+  const messages = [
+    { id: 'm1', speaker: 'client', timestamp: '', text: 'We need SMS appointment confirmations.' },
+    { id: 'm2', speaker: 'client', timestamp: '', text: 'Actually, replace SMS appointment confirmations with email confirmations. Also, we want SMS marketing notifications.' },
+  ];
+  const { canonicalTranscript, messageSpans } = serializeConversationMessages(messages);
+
+  const aiResult = {
+    projectTypes: ['booking_platform'],
+    projectEvidence: 'appointment confirmations',
+    promptInjectionDetected: false,
+    promptInjectionEvidence: '',
+    findings: [
+      {
+        field: 'sms_appointment_confirmations',
+        category: 'feature',
+        value: 'SMS appointment confirmations',
+        disposition: 'superseded',
+        status: 'confirmed',
+        evidence: 'We need SMS appointment confirmations.',
+        messageNumber: 1,
+        actor: '',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Superseded.',
+        conflictKey: '',
+        supersededByEvidence: 'email confirmations',
+      },
+      {
+        field: 'email_confirmations',
+        category: 'feature',
+        value: 'Email confirmations',
+        disposition: 'requested',
+        status: 'confirmed',
+        evidence: 'email confirmations',
+        messageNumber: 2,
+        actor: '',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Requested.',
+        conflictKey: '',
+        supersededByEvidence: '',
+      },
+      {
+        field: 'sms_marketing_notifications',
+        category: 'feature',
+        value: 'SMS marketing notifications',
+        disposition: 'requested',
+        status: 'confirmed',
+        evidence: 'SMS marketing notifications',
+        messageNumber: 2,
+        actor: '',
+        action: '',
+        object: '',
+        permissionEffect: 'none',
+        allowed: true,
+        reason: 'Requested.',
+        conflictKey: '',
+        supersededByEvidence: '',
+      },
+    ],
+  };
+
+  const result = reconcileAiAnalysis(canonicalTranscript, aiResult, {
+    model: 'gemini-3.5-flash-lite',
+    conversationMeta: { inputMode: 'conversation', messageSpans },
+  });
+
+  assert.equal(result.firewall.supersededFindings.length, 1);
+  assert.ok(result.firewall.acceptedConfirmed.some((f) => f.field === 'email_confirmations'));
+  assert.ok(result.firewall.acceptedConfirmed.some((f) => f.field === 'sms_marketing_notifications'));
+});

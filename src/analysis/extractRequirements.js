@@ -504,11 +504,26 @@ const EXTRACTION_RULES = [
     skipIfOverlapsField: 'time_slots',
   },
   {
+    ruleId: 'feature.sms_appointment_confirmations',
+    category: 'feature',
+    field: 'sms_appointment_confirmations',
+    pattern: /\bsms\s+(?:appointment\s+)?confirmations?\b/gi,
+    formatValue: () => 'SMS Appointment Confirmations',
+  },
+  {
+    ruleId: 'feature.email_confirmations',
+    category: 'feature',
+    field: 'email_confirmations',
+    pattern: /\bemail\s+(?:appointment\s+)?confirmations?\b/gi,
+    formatValue: () => 'Email Confirmations',
+  },
+  {
     ruleId: 'feature.appointment_confirmation',
     category: 'feature',
     field: 'appointment_confirmation',
     pattern: /\b(?:(?:receive\s+)?(?:appointment|booking)\s+confirmations?|confirm(?:ing)?\s+appointments?)\b/gi,
     formatValue: () => 'Appointment Confirmation',
+    skipIfOverlapsField: 'sms_appointment_confirmations',
   },
   {
     ruleId: 'feature.staff_booking_management',

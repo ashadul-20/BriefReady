@@ -7,10 +7,10 @@ const CLIENT_ACCEPTANCE_RE =
   /\b(?:yes|agreed|approve[d]?|confirmed|sounds\s+good|go\s+ahead|let'?s\s+(?:do|use|include|add)|we\s+want\s+that|works\s+for\s+us|please\s+(?:add|include)\s+(?:that|it))\b/i;
 
 const EXPLICIT_CORRECTION_CUE_RE =
-  /\b(?:ignore\s+(?:my\s+|our\s+)?earlier|instead(?:\s+of)?|actually|switch(?:ing)?\s+(?:from\s+\S+\s+)?to|change[d]?\s+(?:the\s+\S+\s+)?(?:to|from)|replace[d]?\s+(?:[\w\s]{1,40}?\s+)?(?:with|by)|no\s+longer\s+(?:want|need|require)|cancel\s+(?:the\s+)?(?:earlier|previous)?|drop\s+(?:the\s+)?(?:earlier|previous)?|forget\s+(?:the\s+)?earlier|rather\s+than|update:|not\s+(?:sms|email|two\s+weeks))\b/i;
+  /\b(?:ignore\s+(?:my\s+|our\s+)?earlier|instead(?:\s+of)?|actually|switch(?:ing)?\s+(?:from\s+\S+\s+)?to|change[d]?\s+(?:the\s+)?(?:\S+\s+){0,4}(?:to|from)|replace[d]?\s+(?:[\w\s]{1,40}?\s+)?(?:with|by)|no\s+longer\s+(?:want|need|require)|cancel\s+(?:the\s+)?(?:earlier|previous)?|drop\s+(?:the\s+)?(?:earlier|previous)?|forget\s+(?:the\s+)?earlier|rather\s+than|update:|not\s+(?:sms|email|two\s+weeks))\b/i;
 
 const AMBIGUOUS_CORRECTION_RE =
-  /\b(?:maybe|might|possibly|perhaps|not\s+sure|unsure|considering|could\s+(?:we|you)?)\b/i;
+  /\b(?:maybe|might|possibly|perhaps|not\s+sure|unsure|considering|could\s+(?:we|you)?|i\s+think|more\s+realistic|probably)\b/i;
 
 const TIMELINE_DOMAIN_RE =
   /\b(?:timeline|deadline|duration|launch|deliver|delivery|week|weeks|day|days|month|months|schedule)\b/i;
@@ -24,6 +24,8 @@ const PAYMENT_DOMAIN_RE =
 const TOPIC_STOPWORDS = new Set([
   'the', 'and', 'for', 'with', 'need', 'want', 'should', 'must', 'will',
   'website', 'site', 'app', 'application', 'feature', 'use', 'add', 'include',
+  'dont', 'don', 'not', 'anymore', 'longer', 'needed', 'required', 'exclusion',
+  'excluded', 'confirmed', 'appointment', 'appointments',
 ]);
 
 /**
@@ -55,6 +57,19 @@ function getAttributeDomain(finding) {
   if (NOTIFICATION_DOMAIN_RE.test(combined)) return 'notification';
   if (PAYMENT_DOMAIN_RE.test(combined)) return 'payment';
   return null;
+}
+
+/**
+ * Distinguish distinct project milestones (e.g. beta launch vs public launch)
+ * while grouping equivalent general launch/delivery phrases together.
+ */
+export function getTimelineMilestoneKey(finding, contextText = '') {
+  const combined = `${finding?.field ?? ''} ${finding?.value ?? ''} ${finding?.evidence ?? ''} ${contextText}`;
+  if (/\bbeta\b/i.test(combined)) return 'beta_launch';
+  if (/\bpublic\b/i.test(combined)) return 'public_launch';
+  if (/\bmvp\b/i.test(combined)) return 'mvp_launch';
+  if (/\bphase\s*(?:2|two|3|three)\b/i.test(combined)) return 'later_phase';
+  return 'primary_launch';
 }
 
 function extractContentTokens(finding) {
@@ -107,7 +122,17 @@ export function clauseExplicitlyReplacesFinding(clauseText, earlierFinding, late
   }
 
   if (earlierDomain === 'timeline') {
-    return TIMELINE_DOMAIN_RE.test(clauseText);
+    if (!TIMELINE_DOMAIN_RE.test(clauseText)) {
+      return false;
+    }
+    if (laterFinding) {
+      const m1 = getTimelineMilestoneKey(earlierFinding);
+      const m2 = getTimelineMilestoneKey(laterFinding, clauseText);
+      if (m1 !== m2) {
+        return false;
+      }
+    }
+    return true;
   }
   if (earlierDomain === 'notification') {
     return NOTIFICATION_DOMAIN_RE.test(clauseText);
@@ -170,11 +195,6 @@ function isSuggestionAcceptedByLaterClientMessage(finding, allFindings, messageS
  * `timestamp`, `localStart`, `localEnd`) to findings and enforce that
  * Developer/Team suggestions cannot become confirmed scope unless explicitly
  * accepted by a Client message.
- *
- * @param {Array<object>} findings
- * @param {Array<object>} messageSpans
- * @param {string} [rawRequest='']
- * @returns {Array<object>}
  */
 export function applyConversationAttribution(findings = [], messageSpans = [], rawRequest = '') {
   if (!Array.isArray(findings) || !Array.isArray(messageSpans) || messageSpans.length === 0) {
@@ -263,18 +283,42 @@ export function applyConversationAttribution(findings = [], messageSpans = [], r
 }
 
 /**
- * Attribute-level conversation correction & contradiction validator.
- * Runs on BOTH Gemini-reconciled and deterministic multi-message findings:
- * 1. Rejects unsupported supersession claims when the later message lacks explicit
- *    replacement wording for that attribute, routing both items to `needs_review`.
- * 2. Promotes missed explicit replacements (e.g. "Actually, replace SMS with email")
- *    so the earlier attribute becomes `superseded` and the new one `confirmed`.
- * 3. Protects unrelated requirements inside mixed messages.
- *
- * @param {Array<object>} findings
- * @param {Array<object>} messageSpans
- * @param {string} rawRequest
- * @returns {Array<object>}
+ * Determine whether an `explicitly_rejected` finding (`rej`) is simply reinforcing
+ * cancellation of an already-superseded capability (`sup`) in the same message
+ * (e.g., "replace SMS appointment confirmations with email confirmations. We don't need SMS anymore."),
+ * rather than cancelling a distinct capability (e.g., "SMS marketing notifications").
+ */
+function isRedundantCancellationForSuperseded(superseded, rejected, getAttr) {
+  if (!superseded || !rejected) return false;
+  if (rejected.disposition !== 'explicitly_rejected') return false;
+
+  const supDomain = getAttributeDomain(superseded);
+  const rejDomain = getAttributeDomain(rejected);
+  if (supDomain && rejDomain && supDomain !== rejDomain) {
+    return false;
+  }
+
+  const supTokens = extractContentTokens(superseded);
+  const rejTokens = extractContentTokens(rejected);
+  if (rejTokens.length === 0 || supTokens.length === 0) return false;
+
+  const supSet = new Set(supTokens);
+  // Every non-stopword capability token in the redundant cancellation must already
+  // be covered by the superseded finding (e.g. ['sms'] ⊆ ['sms', 'confirmations']),
+  // preventing blind merging of distinct capabilities like "SMS marketing notifications".
+  const allRejTokensCovered = rejTokens.every((t) => supSet.has(t));
+  if (!allRejTokensCovered) {
+    return false;
+  }
+
+  const supAttr = getAttr(superseded);
+  const rejAttr = getAttr(rejected);
+  return Boolean(supAttr && rejAttr && rejAttr.messageNumber > supAttr.messageNumber);
+}
+
+/**
+ * Attribute-level conversation correction, contradiction, and duplicate-cancellation
+ * reconciler. Runs on BOTH Gemini-reconciled and deterministic multi-message findings.
  */
 export function reconcileConversationCorrections(findings = [], messageSpans = [], rawRequest = '') {
   if (!Array.isArray(findings) || !Array.isArray(messageSpans) || messageSpans.length < 2) {
@@ -319,7 +363,18 @@ export function reconcileConversationCorrections(findings = [], messageSpans = [
         }) ?? null;
     }
 
-    if (!replacement) continue;
+    if (!replacement) {
+      // Unlinked superseded finding with no verified replacement cannot stay superseded
+      working[i] = {
+        ...earlier,
+        status: 'needs_review',
+        disposition: 'uncertain',
+        supersededBy: null,
+        reason: 'Superseded claim lacked a verifiable replacement requirement.',
+      };
+      continue;
+    }
+
     const laterAttr = getAttr(replacement);
     if (!laterAttr || laterAttr.messageNumber <= earlierAttr.messageNumber) continue;
 
@@ -398,7 +453,6 @@ export function reconcileConversationCorrections(findings = [], messageSpans = [
         earlier.field === later.field;
       if (!sameTarget) continue;
 
-      // Avoid superseding identical repeated confirmations (e.g. "Add contact form" repeated)
       if (
         String(earlier.evidence ?? '').trim().toLowerCase() ===
           String(later.evidence ?? '').trim().toLowerCase() &&
@@ -434,7 +488,7 @@ export function reconcileConversationCorrections(findings = [], messageSpans = [
     }
   }
 
-  // 3. Catch unresolved cross-message timeline contradictions if both remained confirmed
+  // 3. Catch unresolved cross-message timeline contradictions per milestone
   const confirmedTimelines = working
     .map((f, idx) => ({ f, idx, attr: getAttr(f) }))
     .filter(
@@ -447,23 +501,91 @@ export function reconcileConversationCorrections(findings = [], messageSpans = [
     );
 
   if (confirmedTimelines.length >= 2) {
-    const distinctMessages = new Set(confirmedTimelines.map((x) => x.attr.messageNumber));
-    const distinctEvidence = new Set(
-      confirmedTimelines.map((x) => String(x.f.evidence ?? '').trim().toLowerCase())
-    );
-    if (distinctMessages.size >= 2 && distinctEvidence.size >= 2) {
-      const cid = nextConflictId();
-      for (const entry of confirmedTimelines) {
-        working[entry.idx] = {
-          ...entry.f,
-          status: 'needs_review',
-          disposition: 'uncertain',
-          conflictId: cid,
-          reason: `Conflicting timeline statements across client messages require clarification.`,
-        };
+    const byMilestone = new Map();
+    for (const entry of confirmedTimelines) {
+      const span = messageSpans.find((s) => s.messageNumber === entry.attr.messageNumber);
+      const sentence = getEnclosingSentenceInMessage(
+        rawRequest,
+        span,
+        entry.f.start,
+        entry.f.end
+      );
+      const milestone = getTimelineMilestoneKey(entry.f, sentence);
+      const list = byMilestone.get(milestone) ?? [];
+      list.push(entry);
+      byMilestone.set(milestone, list);
+    }
+
+    for (const [, group] of byMilestone.entries()) {
+      if (group.length < 2) continue;
+      const distinctMessages = new Set(group.map((x) => x.attr.messageNumber));
+      const distinctEvidence = new Set(
+        group.map((x) => String(x.f.evidence ?? '').trim().toLowerCase())
+      );
+      if (distinctMessages.size >= 2 && distinctEvidence.size >= 2) {
+        const cid = nextConflictId();
+        for (const entry of group) {
+          working[entry.idx] = {
+            ...entry.f,
+            status: 'needs_review',
+            disposition: 'uncertain',
+            conflictId: cid,
+            reason: `Conflicting timeline statements across client messages require clarification.`,
+          };
+        }
       }
     }
   }
 
-  return working;
+  // 4. Deduplicate redundant cancellation statements that reinforce an already-superseded capability
+  //    (e.g., "We don't need SMS anymore." after "replace SMS appointment confirmations with email confirmations"),
+  //    preserving the cancellation quote inside the superseded finding's `evidenceReferences`.
+  const redundantIds = new Set();
+  for (let i = 0; i < working.length; i += 1) {
+    const sup = working[i];
+    if (sup.disposition !== 'superseded') continue;
+
+    for (let k = 0; k < working.length; k += 1) {
+      if (k === i || redundantIds.has(working[k].id)) continue;
+      const candidate = working[k];
+      if (!isRedundantCancellationForSuperseded(sup, candidate, getAttr)) continue;
+
+      redundantIds.add(candidate.id);
+      const existingRefs = Array.isArray(sup.evidenceReferences) && sup.evidenceReferences.length > 0
+        ? [...sup.evidenceReferences]
+        : [
+            {
+              evidence: sup.evidence,
+              start: sup.start,
+              end: sup.end,
+              clauseId: sup.clauseId ?? null,
+              ...(getAttr(sup) ? { messageAttribution: getAttr(sup) } : {}),
+            },
+          ];
+
+      const alreadyHasSpan = existingRefs.some(
+        (ref) => ref.start === candidate.start && ref.end === candidate.end
+      );
+      if (!alreadyHasSpan) {
+        existingRefs.push({
+          evidence: candidate.evidence,
+          start: candidate.start,
+          end: candidate.end,
+          clauseId: candidate.clauseId ?? null,
+          ...(getAttr(candidate) ? { messageAttribution: getAttr(candidate) } : {}),
+        });
+      }
+
+      const candAttr = getAttr(candidate);
+      working[i] = {
+        ...working[i],
+        evidenceReferences: existingRefs,
+        reason: `${sup.reason || 'Superseded by later client replacement.'} Cancellation reinforced in Message #${candAttr?.messageNumber ?? '?'}: "${candidate.evidence}".`,
+      };
+    }
+  }
+
+  return redundantIds.size > 0
+    ? working.filter((f) => !redundantIds.has(f.id))
+    : working;
 }
