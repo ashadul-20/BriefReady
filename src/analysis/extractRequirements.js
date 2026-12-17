@@ -885,6 +885,14 @@ const EXTRACTION_RULES = [
     formatValue: (m) => m.trim(),
   },
   {
+    ruleId: 'timeline.deadline_target',
+    category: 'timeline',
+    field: 'duration',
+    pattern:
+      /\b(?:deadline|timeline|delivery|launch)\s+(?:to|is|as)\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:business\s+)?(?:days?|weeks?|months?)\b/gi,
+    formatValue: (m) => m.trim(),
+  },
+  {
     ruleId: 'timeline.relative_target',
     category: 'timeline',
     field: 'deadline',

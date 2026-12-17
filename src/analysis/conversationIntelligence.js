@@ -7,7 +7,24 @@ const CLIENT_ACCEPTANCE_RE =
   /\b(?:yes|agreed|approve[d]?|confirmed|sounds\s+good|go\s+ahead|let'?s\s+(?:do|use|include|add)|we\s+want\s+that|works\s+for\s+us|please\s+(?:add|include)\s+(?:that|it))\b/i;
 
 const EXPLICIT_CORRECTION_CUE_RE =
-  /\b(?:ignore\s+(?:my\s+|our\s+)?earlier|instead(?:\s+of)?|actually|switch(?:ing)?\s+to|change[d]?\s+(?:to|from)|replace[d]?\s+(?:by|with)|no\s+longer\s+(?:want|need)|forget\s+(?:the\s+)?earlier|rather\s+than|update:)\b/i;
+  /\b(?:ignore\s+(?:my\s+|our\s+)?earlier|instead(?:\s+of)?|actually|switch(?:ing)?\s+(?:from\s+\S+\s+)?to|change[d]?\s+(?:the\s+\S+\s+)?(?:to|from)|replace[d]?\s+(?:[\w\s]{1,40}?\s+)?(?:with|by)|no\s+longer\s+(?:want|need|require)|cancel\s+(?:the\s+)?(?:earlier|previous)?|drop\s+(?:the\s+)?(?:earlier|previous)?|forget\s+(?:the\s+)?earlier|rather\s+than|update:|not\s+(?:sms|email|two\s+weeks))\b/i;
+
+const AMBIGUOUS_CORRECTION_RE =
+  /\b(?:maybe|might|possibly|perhaps|not\s+sure|unsure|considering|could\s+(?:we|you)?)\b/i;
+
+const TIMELINE_DOMAIN_RE =
+  /\b(?:timeline|deadline|duration|launch|deliver|delivery|week|weeks|day|days|month|months|schedule)\b/i;
+
+const NOTIFICATION_DOMAIN_RE =
+  /\b(?:sms|text\s+message|email|e-mail|mail|notification|notifications|confirmation|confirmations|reminder|reminders|alert|alerts)\b/i;
+
+const PAYMENT_DOMAIN_RE =
+  /\b(?:payment|payments|pay|cod|cash|stripe|razorpay|paypal|card|venue)\b/i;
+
+const TOPIC_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'need', 'want', 'should', 'must', 'will',
+  'website', 'site', 'app', 'application', 'feature', 'use', 'add', 'include',
+]);
 
 /**
  * Remove any clause whose span overlaps a generated conversation message header
@@ -27,6 +44,85 @@ export function filterHeaderClauses(clauses = [], messageSpans = []) {
       clause &&
       !isRangeInsideGeneratedHeader(messageSpans, clause.start, clause.end)
   );
+}
+
+function getAttributeDomain(finding) {
+  if (!finding || typeof finding !== 'object') return null;
+  if (finding.category === 'timeline') return 'timeline';
+  if (finding.category === 'payment') return 'payment';
+  const combined = `${finding.field ?? ''} ${finding.value ?? ''} ${finding.evidence ?? ''}`;
+  if (TIMELINE_DOMAIN_RE.test(combined)) return 'timeline';
+  if (NOTIFICATION_DOMAIN_RE.test(combined)) return 'notification';
+  if (PAYMENT_DOMAIN_RE.test(combined)) return 'payment';
+  return null;
+}
+
+function extractContentTokens(finding) {
+  const combined = `${finding?.field ?? ''} ${finding?.value ?? ''} ${finding?.evidence ?? ''}`;
+  const rawTokens = combined.toLowerCase().match(/[a-z0-9]{3,}/g) ?? [];
+  return [...new Set(rawTokens.filter((t) => !TOPIC_STOPWORDS.has(t)))];
+}
+
+function getEnclosingSentenceInMessage(rawRequest, messageSpan, start, end) {
+  if (typeof rawRequest !== 'string' || !messageSpan) return '';
+  const msgText = rawRequest.slice(messageSpan.textStart, messageSpan.textEnd);
+  const localStart = Math.max(0, start - messageSpan.textStart);
+  const localEnd = Math.min(msgText.length, end - messageSpan.textStart);
+
+  let sentStart = 0;
+  for (let i = localStart - 1; i >= 0; i -= 1) {
+    if (msgText[i] === '\n' || msgText[i] === '.' || msgText[i] === '!' || msgText[i] === '?') {
+      sentStart = i + 1;
+      break;
+    }
+  }
+
+  let sentEnd = msgText.length;
+  for (let i = localEnd; i < msgText.length; i += 1) {
+    if (msgText[i] === '\n' || msgText[i] === '.' || msgText[i] === '!' || msgText[i] === '?') {
+      sentEnd = i + 1;
+      break;
+    }
+  }
+
+  return msgText.slice(sentStart, sentEnd).trim();
+}
+
+export function clauseExplicitlyReplacesFinding(clauseText, earlierFinding, laterFinding = null) {
+  if (typeof clauseText !== 'string' || !clauseText.trim()) {
+    return false;
+  }
+  if (!EXPLICIT_CORRECTION_CUE_RE.test(clauseText)) {
+    return false;
+  }
+  if (AMBIGUOUS_CORRECTION_RE.test(clauseText)) {
+    return false;
+  }
+
+  const earlierDomain = getAttributeDomain(earlierFinding);
+  const laterDomain = laterFinding ? getAttributeDomain(laterFinding) : earlierDomain;
+
+  if (earlierDomain && laterDomain && earlierDomain !== laterDomain) {
+    return false;
+  }
+
+  if (earlierDomain === 'timeline') {
+    return TIMELINE_DOMAIN_RE.test(clauseText);
+  }
+  if (earlierDomain === 'notification') {
+    return NOTIFICATION_DOMAIN_RE.test(clauseText);
+  }
+  if (earlierDomain === 'payment') {
+    return PAYMENT_DOMAIN_RE.test(clauseText);
+  }
+
+  if (laterFinding && earlierFinding?.category && laterFinding.category !== earlierFinding.category) {
+    return false;
+  }
+
+  const lowerClause = clauseText.toLowerCase();
+  const earlierTokens = extractContentTokens(earlierFinding);
+  return earlierTokens.some((tok) => lowerClause.includes(tok));
 }
 
 function isSuggestionAcceptedByLaterClientMessage(finding, allFindings, messageSpans, rawRequest) {
@@ -93,7 +189,6 @@ export function applyConversationAttribution(findings = [], messageSpans = [], r
     }
 
     if (isRangeInsideGeneratedHeader(messageSpans, finding.start, finding.end)) {
-      // Never allow generated message headers to become client evidence or uninterpreted noise.
       if (finding.category === 'uninterpreted') {
         continue;
       }
@@ -168,9 +263,13 @@ export function applyConversationAttribution(findings = [], messageSpans = [], r
 }
 
 /**
- * In deterministic multi-message analysis, convert an earlier client conflict into
- * `superseded` ONLY when a later client message contains explicit correction or
- * replacement wording. Otherwise keep both as `needs_review` with `conflictId`.
+ * Attribute-level conversation correction & contradiction validator.
+ * Runs on BOTH Gemini-reconciled and deterministic multi-message findings:
+ * 1. Rejects unsupported supersession claims when the later message lacks explicit
+ *    replacement wording for that attribute, routing both items to `needs_review`.
+ * 2. Promotes missed explicit replacements (e.g. "Actually, replace SMS with email")
+ *    so the earlier attribute becomes `superseded` and the new one `confirmed`.
+ * 3. Protects unrelated requirements inside mixed messages.
  *
  * @param {Array<object>} findings
  * @param {Array<object>} messageSpans
@@ -182,68 +281,189 @@ export function reconcileConversationCorrections(findings = [], messageSpans = [
     return Array.isArray(findings) ? findings : [];
   }
 
-  const byConflict = new Map();
-  for (const f of findings) {
-    if (f?.conflictId && f.status === 'needs_review') {
-      const list = byConflict.get(f.conflictId) ?? [];
-      list.push(f);
-      byConflict.set(f.conflictId, list);
+  const working = findings.map((f) => ({ ...f }));
+  let conflictCounter = working.reduce((max, f) => {
+    const match = String(f?.conflictId ?? '').match(/(\d+)$/);
+    return match ? Math.max(max, Number.parseInt(match[1], 10)) : max;
+  }, 0);
+
+  const nextConflictId = () => {
+    conflictCounter += 1;
+    return `conflict-${String(conflictCounter).padStart(3, '0')}`;
+  };
+
+  const getAttr = (f) =>
+    f.messageAttribution ?? resolveEvidenceMessageAttribution(messageSpans, f.start, f.end);
+
+  // 1. Validate existing `superseded` findings (reject unsupported Gemini supersessions)
+  for (let i = 0; i < working.length; i += 1) {
+    const earlier = working[i];
+    if (earlier.disposition !== 'superseded') continue;
+
+    const earlierAttr = getAttr(earlier);
+    if (!earlierAttr) continue;
+
+    let replacement = earlier.supersededBy
+      ? working.find((f) => f.id === earlier.supersededBy)
+      : null;
+
+    if (!replacement) {
+      const earlierDomain = getAttributeDomain(earlier);
+      replacement =
+        working.find((other) => {
+          if (other.id === earlier.id || other.disposition === 'superseded') return false;
+          const otherAttr = getAttr(other);
+          if (!otherAttr || otherAttr.messageNumber <= earlierAttr.messageNumber) return false;
+          if (earlierDomain && getAttributeDomain(other) === earlierDomain) return true;
+          return other.field === earlier.field;
+        }) ?? null;
     }
-  }
 
-  const updates = new Map();
-
-  for (const [, group] of byConflict.entries()) {
-    if (group.length < 2) continue;
-    const sorted = [...group].sort((a, b) => a.start - b.start);
-    const earlier = sorted[0];
-    const later = sorted[sorted.length - 1];
-
-    const earlierAttr = earlier.messageAttribution ?? resolveEvidenceMessageAttribution(messageSpans, earlier.start, earlier.end);
-    const laterAttr = later.messageAttribution ?? resolveEvidenceMessageAttribution(messageSpans, later.start, later.end);
-
-    if (!earlierAttr || !laterAttr || earlierAttr.messageNumber === laterAttr.messageNumber) {
-      continue;
-    }
-    if (earlierAttr.speaker !== 'client' || laterAttr.speaker !== 'client') {
-      continue;
-    }
+    if (!replacement) continue;
+    const laterAttr = getAttr(replacement);
+    if (!laterAttr || laterAttr.messageNumber <= earlierAttr.messageNumber) continue;
 
     const laterSpan = messageSpans.find((s) => s.messageNumber === laterAttr.messageNumber);
-    const laterMessageText = laterSpan
-      ? rawRequest.slice(laterSpan.textStart, laterSpan.textEnd)
-      : '';
+    const laterSentence = getEnclosingSentenceInMessage(
+      rawRequest,
+      laterSpan,
+      replacement.start,
+      replacement.end
+    );
 
-    if (!EXPLICIT_CORRECTION_CUE_RE.test(laterMessageText)) {
+    if (!clauseExplicitlyReplacesFinding(laterSentence, earlier, replacement)) {
+      const cid = earlier.conflictId || replacement.conflictId || nextConflictId();
+      working[i] = {
+        ...earlier,
+        status: 'needs_review',
+        disposition: 'uncertain',
+        supersededBy: null,
+        conflictId: cid,
+        reason: `Conflicting requirement with Message #${laterAttr.messageNumber} without explicit replacement wording.`,
+      };
+      const repIdx = working.findIndex((f) => f.id === replacement.id);
+      if (repIdx !== -1) {
+        working[repIdx] = {
+          ...working[repIdx],
+          status: 'needs_review',
+          disposition: 'uncertain',
+          conflictId: cid,
+          reason: `Conflicts with Message #${earlierAttr.messageNumber} without explicit replacement wording.`,
+        };
+      }
+    }
+  }
+
+  // 2. Promote explicit replacements that Gemini or deterministic extraction missed
+  for (let j = 0; j < working.length; j += 1) {
+    const later = working[j];
+    if (later.disposition === 'superseded' || later.disposition === 'deferred') continue;
+    if (later.status === 'needs_review' && !later.conflictId) continue;
+
+    const laterAttr = getAttr(later);
+    if (!laterAttr || laterAttr.speaker !== 'client') continue;
+
+    const laterSpan = messageSpans.find((s) => s.messageNumber === laterAttr.messageNumber);
+    const laterSentence = getEnclosingSentenceInMessage(
+      rawRequest,
+      laterSpan,
+      later.start,
+      later.end
+    );
+
+    if (!EXPLICIT_CORRECTION_CUE_RE.test(laterSentence) || AMBIGUOUS_CORRECTION_RE.test(laterSentence)) {
       continue;
     }
 
-    updates.set(earlier.id, {
-      ...earlier,
-      status: 'confirmed',
-      disposition: 'superseded',
-      conflictId: null,
-      supersededBy: later.id,
-      reason: `Superseded by Message #${laterAttr.messageNumber} (${later.evidence}).`,
-    });
+    const laterDomain = getAttributeDomain(later);
 
-    const laterDisposition =
-      later.ruleId?.endsWith('.negated') || /\b(?:don't|do\s+not|no\s+longer|without|exclude)\b/i.test(later.evidence ?? '')
-        ? 'explicitly_rejected'
-        : 'requested';
+    for (let i = 0; i < working.length; i += 1) {
+      if (i === j) continue;
+      const earlier = working[i];
+      if (
+        earlier.disposition === 'superseded' ||
+        earlier.disposition === 'explicitly_rejected' ||
+        earlier.disposition === 'deferred'
+      ) {
+        continue;
+      }
 
-    updates.set(later.id, {
-      ...later,
-      status: 'confirmed',
-      disposition: laterDisposition,
-      conflictId: null,
-      reason: `Confirmed client correction from Message #${laterAttr.messageNumber}.`,
-    });
+      const earlierAttr = getAttr(earlier);
+      if (!earlierAttr || earlierAttr.speaker !== 'client') continue;
+      if (earlierAttr.messageNumber >= laterAttr.messageNumber) continue;
+
+      const earlierDomain = getAttributeDomain(earlier);
+      const sameTarget =
+        (laterDomain && earlierDomain && laterDomain === earlierDomain) ||
+        earlier.field === later.field;
+      if (!sameTarget) continue;
+
+      // Avoid superseding identical repeated confirmations (e.g. "Add contact form" repeated)
+      if (
+        String(earlier.evidence ?? '').trim().toLowerCase() ===
+          String(later.evidence ?? '').trim().toLowerCase() &&
+        earlier.field === later.field
+      ) {
+        continue;
+      }
+
+      if (!clauseExplicitlyReplacesFinding(laterSentence, earlier, later)) {
+        continue;
+      }
+
+      working[i] = {
+        ...earlier,
+        status: 'confirmed',
+        disposition: 'superseded',
+        conflictId: null,
+        supersededBy: later.id,
+        reason: `Superseded by Message #${laterAttr.messageNumber} (${later.evidence}).`,
+      };
+
+      const laterNegated =
+        later.ruleId?.endsWith('.negated') ||
+        /\b(?:don't|do\s+not|no\s+longer|without|exclude)\b/i.test(later.evidence ?? '');
+
+      working[j] = {
+        ...working[j],
+        status: 'confirmed',
+        disposition: laterNegated ? 'explicitly_rejected' : 'requested',
+        conflictId: null,
+        reason: `Confirmed client correction from Message #${laterAttr.messageNumber}.`,
+      };
+    }
   }
 
-  if (updates.size === 0) {
-    return findings;
+  // 3. Catch unresolved cross-message timeline contradictions if both remained confirmed
+  const confirmedTimelines = working
+    .map((f, idx) => ({ f, idx, attr: getAttr(f) }))
+    .filter(
+      ({ f, attr }) =>
+        attr &&
+        attr.speaker === 'client' &&
+        getAttributeDomain(f) === 'timeline' &&
+        f.status === 'confirmed' &&
+        f.disposition === 'requested'
+    );
+
+  if (confirmedTimelines.length >= 2) {
+    const distinctMessages = new Set(confirmedTimelines.map((x) => x.attr.messageNumber));
+    const distinctEvidence = new Set(
+      confirmedTimelines.map((x) => String(x.f.evidence ?? '').trim().toLowerCase())
+    );
+    if (distinctMessages.size >= 2 && distinctEvidence.size >= 2) {
+      const cid = nextConflictId();
+      for (const entry of confirmedTimelines) {
+        working[entry.idx] = {
+          ...entry.f,
+          status: 'needs_review',
+          disposition: 'uncertain',
+          conflictId: cid,
+          reason: `Conflicting timeline statements across client messages require clarification.`,
+        };
+      }
+    }
   }
 
-  return findings.map((f) => updates.get(f.id) ?? f);
+  return working;
 }

@@ -9,6 +9,7 @@ import { isRangeInsideGeneratedHeader } from './conversationThread.js';
 import {
   applyConversationAttribution,
   filterHeaderClauses,
+  reconcileConversationCorrections,
 } from './conversationIntelligence.js';
 
 const UNCERTAIN_CUE_RE =
@@ -1724,7 +1725,11 @@ export function reconcileAiAnalysis(
 
   const finalFindings =
     messageSpans.length > 0
-      ? applyConversationAttribution(findingsWithSupersessionLinks, messageSpans, sourceText)
+      ? reconcileConversationCorrections(
+          applyConversationAttribution(findingsWithSupersessionLinks, messageSpans, sourceText),
+          messageSpans,
+          sourceText
+        )
       : findingsWithSupersessionLinks;
 
   const projectClassification = buildReconciledProjectClassification(

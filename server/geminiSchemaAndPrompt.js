@@ -211,7 +211,7 @@ export const GEMINI_SYSTEM_INSTRUCTION = [
   '8. MULTI-MESSAGE CONVERSATION RULES (when <client_request> contains [Message N | Speaker ...] headers):',
   '   - NEVER quote "[Message N | ...]" header lines in "evidence" or "projectEvidence". Quote ONLY the actual message body text and set "messageNumber" to N.',
   '   - Distinguish speakers carefully: proposals or suggestions from "Developer/Team" or "Other" MUST be marked status "unclear" and disposition "conditional" UNLESS a later "Client" message explicitly approves/confirms them.',
-  '   - A later message does NOT automatically supersede an earlier requirement. Mark an earlier requirement as "superseded" ONLY when the client explicitly changes, cancels, or replaces it (e.g., "Ignore my earlier message", "Actually, switch to...", "No longer want X, do Y instead"). If two client statements conflict without a clear replacement/correction, mark BOTH as "needs_review" with a shared "conflictKey".',
+  '   - A later message does NOT automatically supersede an earlier requirement. Mark an earlier requirement as "superseded" ONLY when the client explicitly changes, cancels, or replaces that specific attribute (e.g., "Actually, replace SMS confirmations with email confirmations", "Change the deadline to 30 days", "Use email instead of SMS", "No longer need SMS"). When a single message has multiple requirements (e.g. a timeline AND SMS confirmations), a replacement for SMS MUST NOT supersede the timeline. If two client statements conflict without a clear replacement/correction (e.g., "launch within two weeks" vs "The expected launch is within six weeks."), mark BOTH as "needs_review" with a shared "conflictKey" — NEVER mark the earlier one "superseded".',
 ].join('\n');
 
 /**
