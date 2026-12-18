@@ -136,7 +136,7 @@ Verified against [`package.json`](package.json):
 | **Testing** | Node.js Test Runner | `node --test tests/*.test.js` |
 
 <div align="center">
-<img src="docs/screenshot-dashboard.png" alt="BriefReady results dashboard" width="100%"/>
+<img src="docs/briefready-round3-dashboard.jpg" alt="BriefReady Round 3 dashboard showing Gemini-assisted analysis, requirement verdicts, and the interactive requirements overview." width="100%"/>
 </div>
 
 ---
