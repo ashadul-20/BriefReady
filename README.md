@@ -16,7 +16,7 @@
 
 ### *"I thought you meant…"* is the sentence this project exists to prevent.
 
-[**Live Production (Round 2 Baseline)**](https://briefready2021.netlify.app/) &nbsp;|&nbsp; [**Source Repository**](https://github.com/ashadul-20/BriefReady) &nbsp;|&nbsp; [**Manual QA Guide**](ROUND3_MANUAL_QA.md)
+[**Live Production (Round 3 Release)**](https://briefready2021.netlify.app/) &nbsp;|&nbsp; [**Source Repository**](https://github.com/ashadul-20/BriefReady) &nbsp;|&nbsp; [**Manual QA Guide**](ROUND3_MANUAL_QA.md)
 
 </div>
 
