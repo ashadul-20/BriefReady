@@ -17,6 +17,10 @@ import { Sidebar } from './components/Sidebar.jsx';
 import { ViewBriefCtaCard } from './components/ViewBriefCtaCard.jsx';
 import { WorkspaceModal } from './components/WorkspaceModal.jsx';
 import { analyzeClientRequest } from './utils/analyzeClient.js';
+import {
+  COMPLETION_HOLD_MS,
+  COMPLETION_HOLD_REDUCED_MOTION_MS,
+} from './utils/loadingProgress.js';
 import { validateConversationMessages } from './analysis/conversationThread.js';
 import {
   EXAMPLE_REQUESTS,
@@ -139,6 +143,17 @@ export default function App() {
   const [validationError, setValidationError] = useState(null);
   const [runtimeError, setRuntimeError] = useState(null);
   const [isAnalysing, setIsAnalysing] = useState(false);
+  const [analysisComplete, setAnalysisComplete] = useState(false);
+  const [analysisRunId, setAnalysisRunId] = useState(0);
+  const completionHoldTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (completionHoldTimerRef.current) {
+        clearTimeout(completionHoldTimerRef.current);
+      }
+    };
+  }, []);
 
   const [ownerReviews, setOwnerReviews] = useState(() => loadStoredOwnerReviews());
   const [selectedReviewId, setSelectedReviewId] = useState(
@@ -286,9 +301,16 @@ export default function App() {
       }
     }
 
+    if (completionHoldTimerRef.current) {
+      clearTimeout(completionHoldTimerRef.current);
+      completionHoldTimerRef.current = null;
+    }
+
     setValidationError(null);
     setRuntimeError(null);
     setCopyFeedback(null);
+    setAnalysisComplete(false);
+    setAnalysisRunId((prev) => prev + 1);
     setIsAnalysing(true);
 
     try {
@@ -303,13 +325,32 @@ export default function App() {
       setRequestedOpenKey(null);
       setActiveTab('findings');
       setActiveNav('home');
+      setAnalysisComplete(true);
+
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const holdMs = prefersReducedMotion
+        ? COMPLETION_HOLD_REDUCED_MOTION_MS
+        : COMPLETION_HOLD_MS;
+
+      await new Promise((resolve) => {
+        completionHoldTimerRef.current = setTimeout(() => {
+          completionHoldTimerRef.current = null;
+          resolve();
+        }, holdMs);
+      });
+
+      setIsAnalysing(false);
+      setAnalysisComplete(false);
     } catch (error) {
+      setAnalysisComplete(false);
       setRuntimeError(
         error instanceof Error
           ? error.message
           : 'An unexpected error occurred while analysing the client request.'
       );
-    } finally {
       setIsAnalysing(false);
     }
   }
@@ -741,7 +782,13 @@ export default function App() {
           ) : null}
 
           {!isProjectsView && isAnalysing ? (
-            <LoadingState message="Making sense of your client's request" />
+            <LoadingState
+              message="Making sense of your client's request"
+              inputMode={inputMode}
+              isComplete={analysisComplete}
+              hasError={Boolean(runtimeError)}
+              runId={analysisRunId}
+            />
           ) : null}
 
           {!isProjectsView && analysis && !isAnalysing && viewModel ? (

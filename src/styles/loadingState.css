@@ -6,9 +6,26 @@
   animation: briefLoadingPulse 2.4s ease-in-out infinite;
 }
 
-.brief-loading-bar {
-  width: 38%;
-  animation: briefLoadingSlide 1.7s ease-in-out infinite;
+.brief-loading-aura {
+  animation: briefLoadingAura 5s ease-in-out infinite;
+}
+
+.brief-loading-shimmer {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.35) 50%,
+    transparent 100%
+  );
+  animation: briefLoadingShimmer 1.5s ease-in-out infinite;
+}
+
+.brief-loading-node-pulse {
+  animation: briefLoadingNodePulse 1.8s ease-in-out infinite;
+}
+
+.brief-loading-complete-pop {
+  animation: briefLoadingCompletePop 0.38s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 @keyframes briefLoadingSpin {
@@ -32,27 +49,63 @@
   }
 }
 
-@keyframes briefLoadingSlide {
-  0% {
-    transform: translateX(-110%);
+@keyframes briefLoadingAura {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(0.98);
   }
   50% {
-    transform: translateX(100%);
+    opacity: 0.85;
+    transform: scale(1.03);
+  }
+}
+
+@keyframes briefLoadingShimmer {
+  0% {
+    transform: translateX(-100%);
   }
   100% {
-    transform: translateX(270%);
+    transform: translateX(220%);
+  }
+}
+
+@keyframes briefLoadingNodePulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(99, 102, 241, 0.32);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(99, 102, 241, 0);
+  }
+}
+
+@keyframes briefLoadingCompletePop {
+  0% {
+    opacity: 0.7;
+    transform: scale(0.86);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .brief-loading-orbit,
   .brief-loading-pulse,
-  .brief-loading-bar {
+  .brief-loading-aura,
+  .brief-loading-shimmer,
+  .brief-loading-node-pulse,
+  .brief-loading-complete-pop {
     animation: none;
   }
 
-  .brief-loading-bar {
-    width: 100%;
-    opacity: 0.65;
+  .brief-loading-shimmer {
+    display: none;
   }
 }
