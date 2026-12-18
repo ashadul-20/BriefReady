@@ -1032,9 +1032,28 @@ function buildReconciledProjectClassification(
     });
   }
 
+  const POSITIVE_ECOMMERCE_EVIDENCE_RE =
+    /\b(?:e-?commerce|online\s+store|online\s+shop|web\s+store|shopping\s+cart|add\s+(?:items?\s+)?to\s+cart|checkout|product\s+catalog(?:ue)?|product\s+listings?|sell(?:ing)?\s+(?:products?|goods|items|books|ebooks|templates|merchandise)|online\s+marketplace|(?:buy|purchase)\s+products?)\b/i;
+
   // Exclude project types supported ONLY by deferred or explicitly rejected findings (e.g., Phase 2 food delivery)
+  // or ecommerce inferred solely from generic "orders" / "order tracking" / "delivery notifications".
   const deferredOnlyTypes = new Set();
   for (const type of uniqueAiTypes) {
+    if (type === 'ecommerce') {
+      const hasDetEcommerce = (detProjectClassification?.types ?? []).includes('ecommerce');
+      const hasPositiveEcommerceEvidence =
+        hasDetEcommerce ||
+        POSITIVE_ECOMMERCE_EVIDENCE_RE.test(rawRequest ?? '') ||
+        findings.some(
+          (f) =>
+            f.disposition !== 'explicitly_rejected' &&
+            f.disposition !== 'deferred' &&
+            POSITIVE_ECOMMERCE_EVIDENCE_RE.test(`${f.value ?? ''} ${f.evidence ?? ''}`)
+        );
+      if (!hasPositiveEcommerceEvidence) {
+        deferredOnlyTypes.add('ecommerce');
+      }
+    }
     if (type === 'food_delivery') {
       const hasNonDeferredFoodDelivery = findings.some(
         (f) =>

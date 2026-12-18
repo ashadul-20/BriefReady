@@ -6,6 +6,9 @@ const BACKEND_TECH_RE = /^(?:Node\.js|Express|Python|Django|Flask|FastAPI|Ruby o
 const PHYSICAL_GOODS_EVIDENCE_RE =
   /\b(?:physical\s+(?:products?|goods|items|merchandise)|shipped\s+goods|parcels?|ceramic\s+mugs?|mugs?|ceramics?|printed\s+(?:books?|textbooks?|study\s+guides?)|textbooks?|books?|clothing|apparel|t-?shirts?|shirts?|shoes?|footwear|furniture|hardware|electronics|appliances?|gadgets?|laptops?|phones?|accessories|jewelry|jewellery|handmade\s+(?:goods|items|crafts?|products?|mugs?))\b/i;
 
+const DIGITAL_GOODS_EVIDENCE_RE =
+  /\b(?:digital\s+(?:products?|goods|downloads?|ebooks?|e-?books?|templates?|assets?|courses?|files?|licen[cs]es?)|ebooks?|e-?books?|downloadable\s+(?:templates?|files?|ebooks?|guides?|pdfs?|products?)|instant\s+downloads?|software\s+licen[cs]es?|pdf\s+downloads?)\b/i;
+
 const EXPLICIT_SHIPPING_EVIDENCE_RE =
   /\b(?:ship(?:ping|ped)?\s+(?:only\s+)?(?:within|across|in|to)|deliver(?:y|ing)?\s+(?:only\s+)?(?:within|across|in|to)|shipping|fulfil+ment|local\s+delivery|domestic\s+shipping)\b/i;
 
@@ -14,7 +17,7 @@ function isPhysicalProductsContext(findings) {
     findings.some(
       (f) =>
         f.field === 'product_nature' &&
-        f.value === 'Physical Products' &&
+        /^(?:Physical Products|Both|Physical and Digital)$/i.test(f.value ?? '') &&
         f.disposition !== 'explicitly_rejected'
     ) ||
     findings.some(
@@ -41,12 +44,13 @@ function hasBrowserOrWebPlatform(findings) {
       'browser_compatibility',
       'supported_browsers',
       'desktop_and_mobile_browsers',
+      'responsive_design',
       'platforms',
       'target_platforms',
     ]) ||
     hasEvidenceMatching(
       findings,
-      /\b(?:desktop\s+(?:and|or)\s+mobile\s+browsers?|mobile\s+browsers?|web\s+browsers?|browser\s+support|modern\s+browsers?|responsive)\b/i
+      /\b(?:desktop(?:\s*(?:,|and|or|\/)\s*(?:tablet|mobile))+(?:\s+browsers?)?|mobile\s+browsers?|web\s+browsers?|browser\s+support|modern\s+browsers?|responsive|(?:chrome|firefox|safari|edge)(?:\s*(?:,|and|or|\/)\s*(?:chrome|firefox|safari|edge))+)\b/i
     ) ||
     findings.some(
       (f) =>
@@ -79,11 +83,109 @@ function isConferenceOrEventOnlyContext(findings, projectClassification) {
 }
 
 function isDigitalProductsContext(findings) {
+  return (
+    findings.some(
+      (f) =>
+        f.field === 'product_nature' &&
+        /^(?:Digital Products|Both|Physical and Digital)$/i.test(f.value ?? '') &&
+        f.disposition !== 'explicitly_rejected'
+    ) ||
+    findings.some(
+      (f) =>
+        f.disposition !== 'explicitly_rejected' &&
+        f.disposition !== 'deferred' &&
+        typeof f.evidence === 'string' &&
+        DIGITAL_GOODS_EVIDENCE_RE.test(f.evidence)
+    )
+  );
+}
+
+function isPreparedFoodContext(findings, projectClassification) {
+  if (
+    projectClassification?.types?.some(
+      (t) => t === 'restaurant_website' || t === 'food_delivery'
+    )
+  ) {
+    return true;
+  }
   return findings.some(
     (f) =>
-      f.field === 'product_nature' &&
-      f.value === 'Digital Products' &&
-      f.disposition !== 'explicitly_rejected'
+      f.disposition !== 'explicitly_rejected' &&
+      /\b(?:food\s+menu|food\s+orders?|prepared\s+food|restaurant|takeaway|dine[- ]?in|meals?|dishes?)\b/i.test(
+        `${f.value ?? ''} ${f.evidence ?? ''}`
+      )
+  );
+}
+
+function hasRegistrationRequest(findings) {
+  return findings.some(
+    (f) =>
+      f.disposition !== 'explicitly_rejected' &&
+      f.disposition !== 'superseded' &&
+      (['account_creation', 'registration', 'customer_registration', 'user_registration', 'sign_up'].includes(
+        f.field
+      ) ||
+        /\b(?:register|registration|sign\s*up|create\s+(?:an?\s+)?accounts?)\b/i.test(
+          `${f.value ?? ''} ${f.evidence ?? ''}`
+        ))
+  );
+}
+
+function hasAuthMethodSpecified(findings) {
+  return findings.some(
+    (f) =>
+      f.disposition !== 'explicitly_rejected' &&
+      f.disposition !== 'superseded' &&
+      ([
+        'authentication_method',
+        'auth_method',
+        'otp_login',
+        'email_password_login',
+        'social_login',
+        'sso',
+      ].includes(f.field) ||
+        /\b(?:email\s+(?:and|\/)\s+password|passwordless|otp|one[- ]time\s+pass(?:code|word)|phone\s+(?:number\s+)?(?:with\s+)?otp|sms\s+otp|google\s+(?:login|sign[- ]in)|oauth|sso|magic\s+link)\b/i.test(
+          `${f.value ?? ''} ${f.evidence ?? ''}`
+        ))
+  );
+}
+
+function hasAnyAuthMention(findings) {
+  return (
+    hasAnyField(findings, [
+      'user_authentication',
+      'authentication_method',
+      'account_creation',
+      'registration',
+      'customer_registration',
+      'user_registration',
+      'login',
+      'user_login',
+      'student_login',
+    ]) ||
+    hasRegistrationRequest(findings) ||
+    hasAuthMethodSpecified(findings)
+  );
+}
+
+function hasNotificationsAddressed(findings) {
+  return findings.some(
+    (f) =>
+      f.disposition !== 'explicitly_rejected' &&
+      f.disposition !== 'superseded' &&
+      ([
+        'notifications',
+        'push_notifications',
+        'order_notifications',
+        'delivery_notifications',
+        'email_notifications',
+        'sms_notifications',
+        'notification_preferences',
+        'alerts',
+      ].includes(f.field) ||
+        /\b(?:push\s+notifications?|order\s+(?:confirmations?|status\s+updates?|notifications?)|delivery\s+notifications?)\b/i.test(
+          `${f.field ?? ''} ${f.value ?? ''} ${f.evidence ?? ''}`
+        ))
   );
 }
 
@@ -126,10 +228,15 @@ function hasActiveOrUnclearPayment(findings) {
       f.disposition !== 'superseded' &&
       ([
         'checkout',
+        'online_checkout',
         'online_payment',
+        'online_payments',
+        'payment',
         'payment_acceptance',
         'payment_method',
         'payment_provider',
+        'payment_gateway',
+        'payment_gateway_selection',
         'cash_on_delivery',
         'in_person_payment',
         'pay_at_clinic',
@@ -141,7 +248,10 @@ function hasActiveOrUnclearPayment(findings) {
         'pay_technician',
         'cash_payment',
       ].includes(f.field) ||
-        f.category === 'payment')
+        f.category === 'payment' ||
+        /\b(?:online\s+(?:card\s+)?payments?|payment\s+gateway|online\s+checkout)\b/i.test(
+          `${f.value ?? ''} ${f.evidence ?? ''}`
+        ))
   );
 }
 
@@ -282,6 +392,8 @@ const MISSING_RULES_BY_TYPE = {
     {
       field: 'product_nature',
       category: 'scope',
+      isApplicable: (findings, projectClassification) =>
+        !isPreparedFoodContext(findings, projectClassification),
       isAddressed: (findings) =>
         hasAnyField(findings, ['product_nature']) ||
         isPhysicalProductsContext(findings) ||
@@ -329,6 +441,21 @@ const MISSING_RULES_BY_TYPE = {
               EXPLICIT_SHIPPING_EVIDENCE_RE.test(f.evidence ?? ''))
         ),
       reason: 'Shipping and physical fulfillment rules were not specified for physical products.',
+    },
+    {
+      field: 'digital_delivery',
+      category: 'feature',
+      isApplicable: (findings) => isDigitalProductsContext(findings),
+      isAddressed: (findings) =>
+        findings.some(
+          (f) =>
+            f.disposition === 'requested' &&
+            (/\b(?:digital_delivery|download_links?|file_delivery)\b/i.test(f.field ?? '') ||
+              /\b(?:instant\s+download|download\s+link|email\s+delivery|customer\s+(?:account\s+)?library|digital\s+delivery|digital\s+downloads?)\b/i.test(
+                `${f.value ?? ''} ${f.evidence ?? ''}`
+              ))
+        ),
+      reason: 'Digital product delivery or download access method was not specified.',
     },
     {
       field: 'inventory_management',
@@ -418,13 +545,21 @@ const MISSING_RULES_BY_TYPE = {
     {
       field: 'user_authentication',
       category: 'feature',
-      isAddressed: (findings) => hasAnyField(findings, ['user_authentication']),
+      isAddressed: (findings) => hasAnyAuthMention(findings),
       reason: 'User authentication requirements were not specified for the mobile application.',
+    },
+    {
+      field: 'authentication_method',
+      category: 'feature',
+      isApplicable: (findings) =>
+        hasRegistrationRequest(findings) && !hasAuthMethodSpecified(findings),
+      isAddressed: (findings) => hasAuthMethodSpecified(findings),
+      reason: 'Registration was requested, but the sign-in method (such as email and password or phone OTP) was not specified.',
     },
     {
       field: 'notifications',
       category: 'feature',
-      isAddressed: (findings) => hasAnyField(findings, ['notifications']),
+      isAddressed: (findings) => hasNotificationsAddressed(findings),
       reason: 'Push notification requirements were not specified.',
     },
   ],
@@ -539,8 +674,16 @@ const MISSING_RULES_BY_TYPE = {
     {
       field: 'user_authentication',
       category: 'feature',
-      isAddressed: (findings) => hasAnyField(findings, ['user_authentication']),
+      isAddressed: (findings) => hasAnyAuthMention(findings),
       reason: 'User authentication requirements were not specified.',
+    },
+    {
+      field: 'authentication_method',
+      category: 'feature',
+      isApplicable: (findings) =>
+        hasRegistrationRequest(findings) && !hasAuthMethodSpecified(findings),
+      isAddressed: (findings) => hasAuthMethodSpecified(findings),
+      reason: 'Registration was requested, but the sign-in method (such as email and password or phone OTP) was not specified.',
     },
     {
       field: 'data_integrations',
@@ -811,6 +954,14 @@ const MISSING_RULES_BY_TYPE = {
       category: 'payment',
       isAddressed: (findings) => hasActiveOrUnclearPayment(findings),
       reason: 'Active payment acceptance method (e.g., online payment gateway or card) was not specified.',
+    },
+    {
+      field: 'authentication_method',
+      category: 'feature',
+      isApplicable: (findings) =>
+        hasRegistrationRequest(findings) && !hasAuthMethodSpecified(findings),
+      isAddressed: (findings) => hasAuthMethodSpecified(findings),
+      reason: 'Registration was requested, but the sign-in method (such as email and password or phone OTP) was not specified.',
     },
   ],
 

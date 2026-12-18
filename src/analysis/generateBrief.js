@@ -194,6 +194,7 @@ function createBriefItem({
   supersededBy = null,
   replacementValue = null,
   replacementEvidence = null,
+  messageAttribution = null,
 }) {
   return {
     id: `brief-item-${String(index).padStart(3, '0')}`,
@@ -220,8 +221,232 @@ function createBriefItem({
     ...(supersededBy ? { supersededBy } : {}),
     ...(replacementValue ? { replacementValue } : {}),
     ...(replacementEvidence ? { replacementEvidence } : {}),
+    ...(messageAttribution ? { messageAttribution: { ...messageAttribution } } : {}),
     edited: false,
     editedAt: null,
+  };
+}
+
+const PERMISSION_POLICY_FIELD_RE =
+  /^(?:roles_permissions|role_permission_restriction|access_control|rbac|permission_policy|guest_checkout|guest_enquiry|account_provisioning|(?!android_only$|ios_only$).*_only(?:_.*)?)$/i;
+
+const TECH_COMPAT_FIELD_RE =
+  /^(?:languages?|language_support|multi_language|multilingual(?:_.*)?|browser_compatibility|browser_support|supported_browsers|cross_browser(?:_.*)?|desktop_and_mobile_browsers|device_compatibility|device_support|supported_devices|desktop_tablet_mobile(?:_.*)?|platforms?|target_platforms|platform_support|launch_platform|release_platform|mobile_platform|target_os|android_only|ios_only|cross_platform|os_support|operating_system(?:_.*)?|runtime_environment|responsive_design|responsive_compatibility|accessibility)$/i;
+
+const SYSTEM_NON_ROLE_ACTOR_RE = /^(?:system|app|application|platform|website|server|backend)$/i;
+
+const ASSET_OWNERSHIP_RE =
+  /\b(?:will\s+(?:provide|supply|handle|manage|deliver|own)|client[- ]supplied|customer[- ]supplied|our\s+team\s+(?:will|handles?)|development\s+team|vendor\s+(?:will|handles?)|provided\s+by\s+(?:the\s+)?(?:client|us|team|you)|who\s+(?:provides?|supplies?|owns?|manages?)|domain\s+(?:name|ownership|registration)|web\s+hosting|hosting\s+setup)\b/i;
+
+const USER_CAPABILITY_ACTION_RE =
+  /^(?:view|browse|search|filter|read|see|upload|download|edit|add|remove|delete|manage|update|create|order|buy|purchase|book|request|submit|receive|track|share|zoom|preview)$/i;
+
+const USER_CAPABILITY_EVIDENCE_RE =
+  /\b(?:customers?|users?|visitors?|patients?|students?|admins?|administrators?|staff|managers?|partners?|doctors?|receptionists?)\s+(?:can|may|should(?:\s+be\s+able\s+to)?)\s+(?:view|browse|see|read|upload|download|manage|add|edit|remove|delete)\b/i;
+
+const EXPLICIT_PLATFORM_COMPAT_RE =
+  /\b(?:android|ios|mobile\s+platforms?|operating\s+systems?|chrome|firefox|safari|edge|desktop(?:\s*(?:,|and|or|\/)\s*(?:tablet|mobile))+)\b/i;
+
+const NON_PERMISSION_CATEGORIES = new Set([
+  'payment',
+  'responsibility',
+  'content_assets',
+  'budget',
+  'timeline',
+  'design',
+  'deliverable',
+  'acceptance_criteria',
+  'scope',
+  'project_type',
+  'project_description',
+]);
+
+function formatPermissionCapabilityText(value, actor) {
+  const cleanValue = String(value ?? '').trim();
+  const cleanActor = String(actor ?? '').trim();
+  if (!cleanActor || !cleanValue) {
+    return cleanValue;
+  }
+  const escapedActor = cleanActor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp(`^${escapedActor}s?\\s*:`, 'i').test(cleanValue)) {
+    return cleanValue;
+  }
+  return `${cleanActor}: ${cleanValue}`;
+}
+
+/**
+ * Categorize a firewall-accepted confirmed finding into target brief sections:
+ * - Functional capability (WHAT the product must do)
+ * - Role/permission capability (WHO can perform an action)
+ * - Explicit restriction (WHO cannot / conditional restriction)
+ * - Technical/compatibility, Design, Responsibility/asset, Scope/timeline, or Payment
+ *
+ * Positive actor-attributed capabilities contribute to BOTH Functional Requirements
+ * and Permissions & Restrictions without duplicating within either section.
+ *
+ * @param {object} finding
+ * @returns {{
+ *   requirementKind: string,
+ *   targetSections: Array<string>,
+ *   effectiveCategory: string,
+ *   functionalText: string,
+ *   permissionText: string
+ * }}
+ */
+export function categorizeConfirmedFinding(finding = {}) {
+  const category = finding.category ?? 'scope';
+  const field = finding.field ?? '';
+  const isExplicitRestriction =
+    finding.allowed === false || finding.permissionEffect === 'restricted';
+  const isDomainOrHostingResp =
+    field === 'domain' || field === 'client_supplied_domain' || field === 'hosting';
+  const rawActor = typeof finding.actor === 'string' ? finding.actor.trim() : '';
+  const hasExplicitActor =
+    rawActor.length > 0 && !SYSTEM_NON_ROLE_ACTOR_RE.test(rawActor);
+  const isPolicyOnlyField = PERMISSION_POLICY_FIELD_RE.test(field);
+  const isTechCompat = TECH_COMPAT_FIELD_RE.test(field);
+  const combinedText = `${finding.value ?? ''} ${finding.evidence ?? ''}`;
+  const isExplicitOwnership =
+    isDomainOrHostingResp ||
+    /responsibility|ownership|supplied/i.test(field) ||
+    ASSET_OWNERSHIP_RE.test(combinedText);
+  const isUserAssetCapability =
+    !isExplicitOwnership &&
+    (USER_CAPABILITY_ACTION_RE.test(String(finding.action ?? '').trim()) ||
+      USER_CAPABILITY_EVIDENCE_RE.test(combinedText));
+
+  if (
+    isDomainOrHostingResp ||
+    ((category === 'responsibility' || category === 'content_assets') &&
+      !isUserAssetCapability)
+  ) {
+    return {
+      requirementKind: 'responsibility_asset',
+      targetSections: ['responsibilities'],
+      effectiveCategory: isDomainOrHostingResp ? 'responsibility' : category,
+      functionalText: finding.value,
+      permissionText: finding.value,
+    };
+  }
+
+  const effectiveCategory =
+    (category === 'responsibility' || category === 'content_assets') && isUserAssetCapability
+      ? 'feature'
+      : category;
+
+  if (category === 'design') {
+    return {
+      requirementKind: 'design',
+      targetSections: ['design'],
+      effectiveCategory: category,
+      functionalText: finding.value,
+      permissionText: finding.value,
+    };
+  }
+
+  if (
+    !isExplicitRestriction &&
+    (category === 'technology' || category === 'constraint' || category === 'scope') &&
+    (isTechCompat || EXPLICIT_PLATFORM_COMPAT_RE.test(combinedText)) &&
+    (!hasExplicitActor || isTechCompat || EXPLICIT_PLATFORM_COMPAT_RE.test(combinedText))
+  ) {
+    return {
+      requirementKind: 'technical_compatibility',
+      targetSections: ['functional'],
+      effectiveCategory: category === 'scope' ? 'technology' : category,
+      functionalText: finding.value,
+      permissionText: finding.value,
+    };
+  }
+
+  if (
+    category === 'budget' ||
+    category === 'timeline' ||
+    category === 'scope' ||
+    category === 'project_type' ||
+    category === 'project_description'
+  ) {
+    return {
+      requirementKind: 'scope_timeline',
+      targetSections: [CONFIRMED_CATEGORY_TO_SECTION[category] ?? 'scope'],
+      effectiveCategory: category,
+      functionalText: finding.value,
+      permissionText: finding.value,
+    };
+  }
+
+  if (category === 'deliverable' || category === 'acceptance_criteria') {
+    return {
+      requirementKind: category,
+      targetSections: [CONFIRMED_CATEGORY_TO_SECTION[category]],
+      effectiveCategory: category,
+      functionalText: finding.value,
+      permissionText: finding.value,
+    };
+  }
+
+  if (category === 'payment') {
+    return {
+      requirementKind: 'payment',
+      targetSections: ['functional'],
+      effectiveCategory: category,
+      functionalText: finding.value,
+      permissionText: finding.value,
+    };
+  }
+
+  if (isExplicitRestriction) {
+    return {
+      requirementKind: 'explicit_restriction',
+      targetSections: ['permissions'],
+      effectiveCategory: category,
+      functionalText: finding.value,
+      permissionText: finding.value,
+    };
+  }
+
+  if (isPolicyOnlyField) {
+    return {
+      requirementKind: 'role_permission',
+      targetSections: ['permissions'],
+      effectiveCategory: category,
+      functionalText: finding.value,
+      permissionText: formatPermissionCapabilityText(finding.value, finding.actor),
+    };
+  }
+
+  if (
+    (category === 'technology' || category === 'constraint') &&
+    (!hasExplicitActor || isTechCompat)
+  ) {
+    return {
+      requirementKind: 'technical_compatibility',
+      targetSections: ['functional'],
+      effectiveCategory: category,
+      functionalText: finding.value,
+      permissionText: finding.value,
+    };
+  }
+
+  if (
+    !NON_PERMISSION_CATEGORIES.has(effectiveCategory) &&
+    (hasExplicitActor || (finding.permissionEffect === 'allowed' && hasExplicitActor))
+  ) {
+    return {
+      requirementKind: 'role_and_functional',
+      targetSections: ['functional', 'permissions'],
+      effectiveCategory,
+      functionalText: finding.value,
+      permissionText: formatPermissionCapabilityText(finding.value, rawActor),
+    };
+  }
+
+  return {
+    requirementKind: 'functional_capability',
+    targetSections: [CONFIRMED_CATEGORY_TO_SECTION[effectiveCategory] ?? 'functional'],
+    effectiveCategory,
+    functionalText: finding.value,
+    permissionText: finding.value,
   };
 }
 
@@ -269,73 +494,46 @@ export function generateBrief({
   const sectionBuckets = new Map(SECTION_DEFINITIONS.map((def) => [def.id, []]));
   let itemCounter = 0;
 
-  const PERMISSION_POLICY_FIELD_RE =
-    /^(?:roles_permissions|role_permission_restriction|access_control|rbac|permission_policy|guest_checkout|guest_enquiry|account_provisioning|.*_only(?:_.*)?)$/i;
-  const PERMISSION_BOUNDARY_RE =
-    /\b(?:must\s+not|shall\s+not|cannot|can't|not\s+(?:be\s+)?allowed\s+to|prohibited|restricted\s+to|exclusive\s+to|only\s+(?:the\s+)?(?:admin|administrators?|owners?|staff|doctors?|managers?|instructors?|project\s+managers?)\s+(?:can|may|should)|private\s+admin|without\s+creating\s+accounts?|guest\s+(?:checkout|enquir(?:y|ies))|own\s+(?:availability|profile|tasks?|account)|follow\s+staff\s+roles\s+and\s+permissions|role[- ]based)\b/i;
-
   // 1. Confirmed scope items (ONLY firewall-accepted requested findings)
+  const seenSectionFindingKeys = new Set();
   for (const finding of acceptedConfirmed) {
-    const isExplicitRestriction =
-      finding.allowed === false || finding.permissionEffect === 'restricted';
-    const isNonPermissionCategory = [
-      'payment',
-      'responsibility',
-      'content_assets',
-      'budget',
-      'timeline',
-      'design',
-      'deliverable',
-      'acceptance_criteria',
-      'scope',
-    ].includes(finding.category);
-    const isDomainOrHostingResp =
-      finding.field === 'domain' ||
-      finding.field === 'client_supplied_domain' ||
-      finding.field === 'hosting';
+    const mapped = categorizeConfirmedFinding(finding);
+    const isAllowed =
+      finding.allowed !== false && finding.permissionEffect !== 'restricted';
 
-    const isPermissionRule =
-      !isDomainOrHostingResp &&
-      finding.category !== 'responsibility' &&
-      finding.category !== 'content_assets' &&
-      finding.category !== 'payment' &&
-      (isExplicitRestriction ||
-        (!isNonPermissionCategory &&
-          (PERMISSION_POLICY_FIELD_RE.test(finding.field ?? '') ||
-            (finding.category === 'constraint' && Boolean(finding.actor)) ||
-            (Boolean(finding.actor) &&
-              (PERMISSION_BOUNDARY_RE.test(finding.evidence ?? '') ||
-                PERMISSION_BOUNDARY_RE.test(finding.value ?? ''))))));
-
-    const sectionId = isDomainOrHostingResp
-      ? 'responsibilities'
-      : isPermissionRule
-        ? 'permissions'
-        : CONFIRMED_CATEGORY_TO_SECTION[finding.category] ?? 'scope';
-
-    itemCounter += 1;
-    sectionBuckets.get(sectionId).push(
-      createBriefItem({
-        index: itemCounter,
-        text: finding.value,
-        field: finding.field,
-        category: isDomainOrHostingResp ? 'responsibility' : finding.category,
-        status: 'confirmed',
-        disposition: 'requested',
-        evidence: finding.evidence,
-        evidenceReferences: finding.evidenceReferences ?? null,
-        start: finding.start,
-        end: finding.end,
-        sourceFindingIds: [finding.id],
-        reason: finding.reason,
-        conflictId: null,
-        actor: finding.actor ?? null,
-        action: finding.action ?? null,
-        object: finding.object ?? null,
-        allowed: finding.allowed !== false && finding.permissionEffect !== 'restricted',
-        permissionEffect: finding.permissionEffect ?? null,
-      })
-    );
+    for (const sectionId of mapped.targetSections) {
+      const dedupeKey = `${sectionId}::${finding.id}`;
+      if (seenSectionFindingKeys.has(dedupeKey)) {
+        continue;
+      }
+      seenSectionFindingKeys.add(dedupeKey);
+      itemCounter += 1;
+      const itemText =
+        sectionId === 'permissions' ? mapped.permissionText : mapped.functionalText;
+      sectionBuckets.get(sectionId).push(
+        createBriefItem({
+          index: itemCounter,
+          text: itemText,
+          field: finding.field,
+          category: mapped.effectiveCategory,
+          status: 'confirmed',
+          disposition: 'requested',
+          evidence: finding.evidence,
+          evidenceReferences: finding.evidenceReferences ?? null,
+          start: finding.start,
+          end: finding.end,
+          sourceFindingIds: [finding.id],
+          reason: finding.reason,
+          conflictId: null,
+          actor: finding.actor ?? null,
+          action: finding.action ?? null,
+          object: finding.object ?? null,
+          allowed: isAllowed,
+          permissionEffect: finding.permissionEffect ?? null,
+          messageAttribution: finding.messageAttribution ?? null,
+        })
+      );
+    }
   }
 
   // 2. Client exclusions (explicitly rejected findings only)

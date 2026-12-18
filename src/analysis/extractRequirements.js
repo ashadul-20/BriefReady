@@ -875,6 +875,14 @@ const EXTRACTION_RULES = [
     formatValue: () => 'Mobile-friendly / Responsive Design',
   },
   {
+    ruleId: 'technology.browser_compatibility',
+    category: 'technology',
+    field: 'browser_compatibility',
+    pattern:
+      /\b(?:desktop(?:\s*(?:,|and|or|\/)\s*(?:tablet|mobile))+(?:\s+browsers?)?|(?:chrome|firefox|safari|edge)(?:\s*(?:,|and|or|\/)\s*(?:chrome|firefox|safari|edge))+)\b/gi,
+    formatValue: (m) => `Supported devices/browsers: ${m.trim()}`,
+  },
+  {
     ruleId: 'design.reference',
     category: 'design',
     field: 'design_reference',

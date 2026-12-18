@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import './styles/inputWorkspace.css';
 import { AnalysisSummary } from './components/AnalysisSummary.jsx';
 import { BriefEditor } from './components/BriefEditor.jsx';
@@ -32,6 +32,7 @@ import {
   createClientReview,
   loadStoredOwnerReviews,
   parseClientReviewLocation,
+  resolveActiveReviewSelection,
   saveStoredOwnerReview,
 } from './utils/reviewClient.js';
 import {
@@ -140,8 +141,13 @@ export default function App() {
   const [isAnalysing, setIsAnalysing] = useState(false);
 
   const [ownerReviews, setOwnerReviews] = useState(() => loadStoredOwnerReviews());
+  const [selectedReviewId, setSelectedReviewId] = useState(
+    () => loadStoredOwnerReviews()[0]?.reviewId ?? ''
+  );
   const [isCreatingReview, setIsCreatingReview] = useState(false);
   const [activeReviewModal, setActiveReviewModal] = useState(null);
+  const isSharingReviewRef = useRef(false);
+  const pendingShareIdemRef = useRef(null);
 
   const [activeTab, setActiveTab] = useState('findings');
   const [activeNav, setActiveNav] = useState('home');
@@ -348,6 +354,12 @@ export default function App() {
     setSessionWorkspaceActive(true);
     setActiveProjectId(record.id);
     setActiveProjectTitle(record.title);
+    setSelectedReviewId((prev) =>
+      resolveActiveReviewSelection(ownerReviews, {
+        activeProjectId: record.id,
+        currentSelectedId: prev,
+      })
+    );
     setRequestText(record.rawRequest);
     setInputMode(record.inputMode === 'conversation' ? 'conversation' : 'single');
     setConversationMessages(
@@ -410,6 +422,12 @@ export default function App() {
       persistActiveProjectId(savedWorkspace.id);
       setActiveProjectId(savedWorkspace.id);
       setActiveProjectTitle(savedWorkspace.title || '');
+      setSelectedReviewId((prev) =>
+        resolveActiveReviewSelection(ownerReviews, {
+          activeProjectId: savedWorkspace.id,
+          currentSelectedId: prev,
+        })
+      );
     }
     setSessionWorkspaceActive(true);
     setRequestText(savedWorkspace.rawRequest);
@@ -494,20 +512,38 @@ export default function App() {
   }
 
   async function handleShareForReview() {
-    if (isCreatingReview || !analysis?.generatedBrief) {
+    if (isSharingReviewRef.current || isCreatingReview || !analysis?.generatedBrief) {
       return;
     }
 
+    isSharingReviewRef.current = true;
     setRuntimeError(null);
     setIsCreatingReview(true);
+    const projectTitle = activeProjectTitle || analysis.generatedBrief.title || 'Project Brief';
+    const shareSignature = `${activeProjectId || 'unsaved'}::${projectTitle}::${analysis.generatedAt || ''}`;
+    const idempotencyKey =
+      pendingShareIdemRef.current?.signature === shareSignature
+        ? pendingShareIdemRef.current.key
+        : typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `share-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    pendingShareIdemRef.current = { signature: shareSignature, key: idempotencyKey };
+
     try {
       const displaySections = getBriefDisplaySections(analysis.generatedBrief);
       const created = await createClientReview(
         analysis.generatedBrief,
-        displaySections
+        displaySections,
+        {
+          projectId: activeProjectId || '',
+          projectTitle,
+          idempotencyKey,
+        }
       );
+      pendingShareIdemRef.current = null;
       const updatedList = saveStoredOwnerReview(created);
       setOwnerReviews(updatedList);
+      setSelectedReviewId(created.reviewId);
       setActiveReviewModal(created);
     } catch (error) {
       setRuntimeError(
@@ -516,6 +552,7 @@ export default function App() {
           : 'Unable to create shareable client review link.'
       );
     } finally {
+      isSharingReviewRef.current = false;
       setIsCreatingReview(false);
     }
   }
@@ -523,6 +560,9 @@ export default function App() {
   function handleSaveRecoveredReview(recoveredRecord) {
     const updated = saveStoredOwnerReview(recoveredRecord);
     setOwnerReviews(updated);
+    if (recoveredRecord?.reviewId) {
+      setSelectedReviewId(recoveredRecord.reviewId);
+    }
   }
 
   function handleSelectNav(navId) {
@@ -870,6 +910,9 @@ export default function App() {
               {activeTab === 'reviews' ? (
                 <DeveloperFeedbackPanel
                   ownerReviews={ownerReviews}
+                  selectedReviewId={selectedReviewId}
+                  onSelectReviewId={setSelectedReviewId}
+                  activeProjectId={activeProjectId}
                   onSaveRecoveredReview={handleSaveRecoveredReview}
                   onShareCurrentBrief={handleShareForReview}
                   isCreatingReview={isCreatingReview}

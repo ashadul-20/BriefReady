@@ -1,6 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { MAX_FEEDBACK_COMMENT_LENGTH } from '../utils/reviewSnapshot.js';
-import { fetchSharedReview, submitClientFeedback } from '../utils/reviewClient.js';
+import {
+  buildFeedbackActionSignature,
+  fetchSharedReview,
+  isAlreadyApprovedUnchanged,
+  submitClientFeedback,
+} from '../utils/reviewClient.js';
 import { BrandLogoIcon } from './StatusIcons.jsx';
 
 const DECISION_BADGE = {
@@ -27,6 +32,9 @@ export function ClientReviewPage({ reviewId, publicToken }) {
   const [draftComments, setDraftComments] = useState({});
   const [submittingId, setSubmittingId] = useState(null);
   const [itemFeedbackStatus, setItemFeedbackStatus] = useState({});
+
+  const inFlightRequirementsRef = useRef(new Set());
+  const pendingIdempotencyRef = useRef(new Map());
 
   useEffect(() => {
     let active = true;
@@ -72,11 +80,18 @@ export function ClientReviewPage({ reviewId, publicToken }) {
   }, [reviewId, publicToken]);
 
   async function handleSubmitDecision(requirementId, decision) {
-    if (submittingId) {
+    if (inFlightRequirementsRef.current.has(requirementId)) {
       return;
     }
 
     const comment = String(draftComments[requirementId] ?? '').trim();
+    if (
+      decision === 'approved' &&
+      isAlreadyApprovedUnchanged(latestDecisions, requirementId, comment)
+    ) {
+      return;
+    }
+
     if (decision === 'changes_requested' && comment.length < 3) {
       setItemFeedbackStatus((prev) => ({
         ...prev,
@@ -99,13 +114,27 @@ export function ClientReviewPage({ reviewId, publicToken }) {
       return;
     }
 
+    inFlightRequirementsRef.current.add(requirementId);
     setSubmittingId(requirementId);
     setItemFeedbackStatus((prev) => ({ ...prev, [requirementId]: null }));
 
+    const actionSignature = buildFeedbackActionSignature(
+      requirementId,
+      decision,
+      comment
+    );
+    const existingPending = pendingIdempotencyRef.current.get(requirementId);
     const idempotencyKey =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : `idem-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      existingPending && existingPending.signature === actionSignature
+        ? existingPending.key
+        : typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `idem-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+    pendingIdempotencyRef.current.set(requirementId, {
+      signature: actionSignature,
+      key: idempotencyKey,
+    });
 
     try {
       const result = await submitClientFeedback(reviewId, publicToken, {
@@ -115,6 +144,7 @@ export function ClientReviewPage({ reviewId, publicToken }) {
         idempotencyKey,
       });
 
+      pendingIdempotencyRef.current.delete(requirementId);
       setLatestDecisions(result.latestDecisions ?? {});
       setItemFeedbackStatus((prev) => ({
         ...prev,
@@ -133,11 +163,12 @@ export function ClientReviewPage({ reviewId, publicToken }) {
           ok: false,
           message:
             err instanceof Error
-              ? err.message
-              : 'Unable to save feedback right now.',
+              ? `${err.message} You can safely retry.`
+              : 'Unable to save feedback right now. You can safely retry.',
         },
       }));
     } finally {
+      inFlightRequirementsRef.current.delete(requirementId);
       setSubmittingId(null);
     }
   }
@@ -295,6 +326,12 @@ export function ClientReviewPage({ reviewId, publicToken }) {
                     const badge =
                       DECISION_BADGE[latest?.decision] ?? DECISION_BADGE.awaiting;
                     const isSubmitting = submittingId === item.id;
+                    const currentComment = String(draftComments[item.id] ?? '').trim();
+                    const isAlreadyApproved = isAlreadyApprovedUnchanged(
+                      latestDecisions,
+                      item.id,
+                      currentComment
+                    );
                     const statusMsg = itemFeedbackStatus[item.id];
 
                     return (
@@ -353,13 +390,17 @@ export function ClientReviewPage({ reviewId, publicToken }) {
                             <div className="flex flex-wrap items-center gap-2">
                               <button
                                 type="button"
-                                disabled={isSubmitting}
+                                disabled={isSubmitting || isAlreadyApproved}
                                 onClick={() =>
                                   handleSubmitDecision(item.id, 'approved')
                                 }
                                 className="min-h-[38px] rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                               >
-                                {isSubmitting ? 'Submitting...' : 'Approve'}
+                                {isSubmitting
+                                  ? 'Submitting...'
+                                  : isAlreadyApproved
+                                    ? 'Approved'
+                                    : 'Approve'}
                               </button>
                               <button
                                 type="button"

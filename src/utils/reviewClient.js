@@ -33,14 +33,29 @@ export function parseClientReviewLocation(locationObj = null) {
 export async function createClientReview(
   brief,
   displaySections = null,
-  { endpoint = '/api/reviews', fetchFn = globalThis.fetch, origin = null } = {}
+  {
+    endpoint = '/api/reviews',
+    fetchFn = globalThis.fetch,
+    origin = null,
+    projectId = '',
+    projectTitle = '',
+    idempotencyKey = '',
+  } = {}
 ) {
-  const { sanitizedBriefSnapshot } = buildSanitizedBriefSnapshot(brief, displaySections);
+  const { sanitizedBriefSnapshot } = buildSanitizedBriefSnapshot(
+    brief,
+    displaySections,
+    { projectTitle, projectId }
+  );
 
   const response = await fetchFn(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sanitizedBriefSnapshot }),
+    body: JSON.stringify({
+      sanitizedBriefSnapshot,
+      ...(projectId ? { projectId } : {}),
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+    }),
   });
 
   const payload = await response.json().catch(() => null);
@@ -58,10 +73,14 @@ export async function createClientReview(
 
   return {
     reviewId: payload.reviewId,
+    ...(payload.projectId || projectId
+      ? { projectId: payload.projectId || projectId }
+      : {}),
     projectTitle: payload.projectTitle,
     createdAt: payload.createdAt,
     expiresAt: payload.expiresAt,
     reviewStatus: payload.reviewStatus,
+    versionStatus: 'active',
     publicShareToken: payload.publicShareToken,
     privateOwnerToken: payload.privateOwnerToken,
     shareUrl,
@@ -129,6 +148,18 @@ export async function submitClientFeedback(
   return payload;
 }
 
+export function buildFeedbackActionSignature(requirementId, decision, comment = '') {
+  return `${String(requirementId ?? '').trim()}::${String(decision ?? '').trim()}::${String(comment ?? '').trim()}`;
+}
+
+export function isAlreadyApprovedUnchanged(latestDecisions, requirementId, comment = '') {
+  const latest = latestDecisions?.[requirementId];
+  if (!latest || latest.decision !== 'approved') {
+    return false;
+  }
+  return String(latest.comment ?? '').trim() === String(comment ?? '').trim();
+}
+
 export async function fetchOwnerReviewFeedback(
   reviewId,
   ownerToken,
@@ -172,8 +203,71 @@ export function loadStoredOwnerReviews(storage = null) {
 
 export function saveStoredOwnerReview(record, storage = null) {
   const existing = loadStoredOwnerReviews(storage);
-  const filtered = existing.filter((r) => r.reviewId !== record.reviewId);
-  const updated = [record, ...filtered].slice(0, 25);
+  const nextProjectId =
+    typeof record?.projectId === 'string' ? record.projectId.trim() : '';
+
+  const normalizedNew = {
+    ...record,
+    versionStatus: record?.versionStatus || 'active',
+  };
+
+  // Mark older reviews for the SAME projectId as superseded while preserving
+  // their records, snapshots, links, and feedback history. Never supersede other projects.
+  const updatedExisting = existing
+    .filter((r) => r.reviewId !== normalizedNew.reviewId)
+    .map((r) => {
+      if (
+        nextProjectId &&
+        typeof r.projectId === 'string' &&
+        r.projectId.trim() === nextProjectId &&
+        r.versionStatus !== 'superseded'
+      ) {
+        return {
+          ...r,
+          versionStatus: 'superseded',
+          supersededByReviewId: normalizedNew.reviewId,
+        };
+      }
+      return r;
+    });
+
+  const updated = [normalizedNew, ...updatedExisting].slice(0, 25);
   writeStoredJson(STORAGE_KEYS.CLIENT_REVIEWS, updated, storage);
   return updated;
+}
+
+export function resolveActiveReviewSelection(
+  ownerReviews = [],
+  { activeProjectId = '', currentSelectedId = '' } = {}
+) {
+  if (!Array.isArray(ownerReviews) || ownerReviews.length === 0) {
+    return '';
+  }
+
+  if (activeProjectId) {
+    const projectReviews = ownerReviews.filter(
+      (r) => r.projectId === activeProjectId
+    );
+    if (projectReviews.length > 0) {
+      const currentInProject = projectReviews.find(
+        (r) => r.reviewId === currentSelectedId
+      );
+      if (currentInProject) {
+        return currentInProject.reviewId;
+      }
+      const activeInProject =
+        projectReviews.find((r) => r.versionStatus !== 'superseded') ??
+        projectReviews[0];
+      return activeInProject.reviewId;
+    }
+  }
+
+  if (
+    currentSelectedId &&
+    ownerReviews.some((r) => r.reviewId === currentSelectedId)
+  ) {
+    return currentSelectedId;
+  }
+
+  return ownerReviews[0]?.reviewId ?? '';
 }

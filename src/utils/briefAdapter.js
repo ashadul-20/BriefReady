@@ -270,10 +270,15 @@ export function resetBriefItem(brief, sectionId, itemId) {
 export { editBriefItem };
 
 const TECH_COMPAT_FIELD_RE =
-  /^(?:languages?|language_support|multi_language|multilingual(?:_.*)?|browser_compatibility|supported_browsers|desktop_and_mobile_browsers|platforms?|target_platforms|cross_platform|device_support|responsive_compatibility)$/i;
+  /^(?:languages?|language_support|multi_language|multilingual(?:_.*)?|browser_compatibility|browser_support|supported_browsers|cross_browser(?:_.*)?|desktop_and_mobile_browsers|device_compatibility|device_support|supported_devices|desktop_tablet_mobile(?:_.*)?|platforms?|target_platforms|platform_support|launch_platform|release_platform|mobile_platform|target_os|android_only|ios_only|cross_platform|os_support|operating_system(?:_.*)?|runtime_environment|responsive_design|responsive_compatibility|accessibility)$/i;
 const PAYMENT_INTEGRATION_FIELD_RE =
-  /^(?:payment|payment_method|payment_acceptance|payment_provider|online_payment|online_card_payments|card_payment|cash_on_delivery|pay_at_venue|pay_at_clinic|in_person_payment|checkout|checkout_payment)$/i;
-const RESPONSIBILITY_FIELD_RE = /^(?:domain|hosting|client_supplied_domain|content_ownership)$/i;
+  /^(?:payment|payment_method|payment_acceptance|payment_provider|payment_gateway|payment_processor|online_payment|online_card_payments|card_payment|cash_on_delivery|pay_at_venue|pay_at_clinic|in_person_payment|checkout|checkout_payment)$/i;
+const PAYMENT_OR_EXTERNAL_TEXT_RE =
+  /\b(?:payment|stripe|razorpay|paypal|square|braintree|adyen|paddle|gateway|checkout|third[- ]party\s+api|external\s+api|webhook|crm|erp)\b/i;
+const TECH_COMPAT_TEXT_RE =
+  /\b(?:desktop|tablet|mobile\s+(?:devices?|browsers?)|chrome|firefox|safari|edge|browsers?|responsive|screen\s+sizes?|operating\s+systems?|ios|android|windows|macos|linux|language\s+support|multilingual|accessibility|wcag)\b/i;
+const RESPONSIBILITY_FIELD_RE =
+  /^(?:domain|hosting|client_supplied_domain|content_ownership|client_responsibility|vendor_responsibility)$/i;
 const SCOPE_DELIVERY_IDS = ['scope', 'timeline', 'budget', 'deliverables', 'acceptance'];
 
 const REPLACEMENT_STOPWORDS = new Set([
@@ -477,18 +482,25 @@ export function getBriefDisplaySections(brief) {
   if (functionalSection) {
     for (const item of functionalSection.items) {
       const field = item.field ?? '';
+      const combined = `${item.text ?? ''} ${item.evidence ?? ''}`;
+      const isCompatibilityItem =
+        TECH_COMPAT_FIELD_RE.test(field) ||
+        item.category === 'constraint' ||
+        (item.category === 'technology' &&
+          !PAYMENT_INTEGRATION_FIELD_RE.test(field) &&
+          TECH_COMPAT_TEXT_RE.test(combined) &&
+          !PAYMENT_OR_EXTERNAL_TEXT_RE.test(combined));
+
       if (RESPONSIBILITY_FIELD_RE.test(field)) {
         movedResponsibilityItems.push({ ...item, sourceSectionId: 'functional' });
+      } else if (isCompatibilityItem) {
+        technicalItems.push({ ...item, sourceSectionId: 'functional' });
       } else if (
         item.category === 'payment' ||
         PAYMENT_INTEGRATION_FIELD_RE.test(field) ||
-        (item.category === 'technology' &&
-          !TECH_COMPAT_FIELD_RE.test(field) &&
-          !/^shipping(?:_.*)?$/i.test(field))
+        (item.category === 'technology' && !/^shipping(?:_.*)?$/i.test(field))
       ) {
         paymentIntegrationItems.push({ ...item, sourceSectionId: 'functional' });
-      } else if (TECH_COMPAT_FIELD_RE.test(field) || item.category === 'constraint') {
-        technicalItems.push({ ...item, sourceSectionId: 'functional' });
       } else {
         coreFunctionalItems.push({ ...item, sourceSectionId: 'functional' });
       }

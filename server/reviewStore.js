@@ -106,11 +106,31 @@ export function computeLatestDecisions(feedbackHistory = []) {
 
 export async function createReviewRecord({
   store,
+  projectId = '',
   projectTitle,
   sanitizedBriefSnapshot,
   requirementIds,
+  idempotencyKey = '',
   nowMs = Date.now(),
 }) {
+  const cleanProjectId =
+    typeof projectId === 'string' && projectId.trim().length > 0
+      ? projectId.trim().slice(0, 128)
+      : '';
+  const cleanIdem =
+    typeof idempotencyKey === 'string' && idempotencyKey.trim().length > 0
+      ? idempotencyKey.trim().slice(0, 128)
+      : '';
+
+  if (cleanIdem) {
+    const idemHash = hashToken(`create-review:${cleanIdem}`);
+    const idemKey = `idempotency/create/${idemHash}`;
+    const existing = await store.get(idemKey, { type: 'json' });
+    if (existing && typeof existing === 'object' && existing.reviewId) {
+      return { ...existing, deduplicated: true };
+    }
+  }
+
   const reviewId = `rev_${crypto.randomUUID()}`;
   const publicShareToken = generateAccessToken('br_pub');
   const privateOwnerToken = generateAccessToken('br_own');
@@ -125,17 +145,23 @@ export async function createReviewRecord({
   const reviewRecord = {
     schemaVersion: 1,
     reviewId,
+    ...(cleanProjectId ? { projectId: cleanProjectId } : {}),
     projectTitle,
     sanitizedBriefSnapshot,
     requirementIds,
     createdAt,
     expiresAt,
-    reviewStatus: 'creating',
+    reviewStatus: 'active',
     shareTokenHash,
     ownerTokenHash,
   };
 
-  const writeResult = await store.setJSON(`reviews/${reviewId}`, reviewRecord, {
+  const pendingRecord = {
+    ...reviewRecord,
+    reviewStatus: 'creating',
+  };
+
+  const writeResult = await store.setJSON(`reviews/${reviewId}`, pendingRecord, {
     onlyIfNew: true,
   });
   if (writeResult && writeResult.modified === false) {
@@ -160,8 +186,9 @@ export async function createReviewRecord({
   };
   await store.setJSON(`reviews/${reviewId}`, activeReviewRecord);
 
-  return {
+  const responsePayload = {
     reviewId,
+    ...(cleanProjectId ? { projectId: cleanProjectId } : {}),
     projectTitle,
     createdAt,
     expiresAt,
@@ -169,6 +196,15 @@ export async function createReviewRecord({
     publicShareToken,
     privateOwnerToken,
   };
+
+  if (cleanIdem) {
+    const idemHash = hashToken(`create-review:${cleanIdem}`);
+    await store.setJSON(`idempotency/create/${idemHash}`, responsePayload, {
+      onlyIfNew: true,
+    });
+  }
+
+  return responsePayload;
 }
 
 export async function authorizeReviewAccess({
@@ -285,6 +321,7 @@ export async function appendFeedbackRecord({
   idempotencyKey = '',
   nowMs = Date.now(),
 }) {
+  const normalizedComment = typeof comment === 'string' ? comment.trim() : '';
   const cleanIdem =
     typeof idempotencyKey === 'string' && idempotencyKey.trim().length > 0
       ? idempotencyKey.trim().slice(0, 128)
@@ -312,23 +349,66 @@ export async function appendFeedbackRecord({
       }
       return { deduplicated: true, feedback: existingIdem };
     }
+  }
 
-    const feedbackId = `fb_${idemHash.slice(0, 24)}`;
-    const createdAt = new Date(nowMs).toISOString();
-    const paddedTs = String(nowMs).padStart(15, '0');
-    const feedbackKey = `feedback/${review.reviewId}/${paddedTs}-${feedbackId}`;
+  // Prevent consecutive identical feedback submissions for the same requirement
+  // (requirementId + decision + normalized comment) while still allowing genuine transitions or updated comments.
+  const existingHistory = await listReviewFeedback(store, review.reviewId);
+  const reqHistoryCount = existingHistory.filter(
+    (fb) => fb.requirementId === requirementId
+  ).length;
+  const latestByReq = computeLatestDecisions(existingHistory);
+  const latestForReq = latestByReq[requirementId];
+  if (
+    latestForReq &&
+    latestForReq.decision === decision &&
+    String(latestForReq.comment ?? '').trim() === normalizedComment
+  ) {
+    return { deduplicated: true, feedback: latestForReq };
+  }
 
-    const feedbackRecord = {
-      schemaVersion: 1,
-      feedbackId,
-      reviewId: review.reviewId,
-      requirementId,
-      decision,
-      comment,
-      createdAt,
-      idempotencyKey: cleanIdem,
-    };
+  const idemHash = cleanIdem ? hashToken(`${review.reviewId}:${cleanIdem}`) : '';
+  const feedbackId = cleanIdem
+    ? `fb_${idemHash.slice(0, 24)}`
+    : `fb_${crypto.randomUUID()}`;
+  const createdAt = new Date(nowMs).toISOString();
+  const paddedTs = String(nowMs).padStart(15, '0');
+  const feedbackKey = `feedback/${review.reviewId}/${paddedTs}-${feedbackId}`;
 
+  const feedbackRecord = {
+    schemaVersion: 1,
+    feedbackId,
+    reviewId: review.reviewId,
+    requirementId,
+    decision,
+    comment: normalizedComment,
+    createdAt,
+    idempotencyKey: cleanIdem || feedbackId,
+  };
+
+  // Sequence claim prevents concurrent identical submissions without the same idempotencyKey from creating duplicates.
+  const seqBlobKey = `feedback-seq/${review.reviewId}/${requirementId}/${reqHistoryCount}`;
+  const seqClaim = await store.setJSON(
+    seqBlobKey,
+    { feedbackKey, feedbackRecord },
+    { onlyIfNew: true }
+  );
+  if (seqClaim && seqClaim.modified === false) {
+    const racedSeq = await store.get(seqBlobKey, { type: 'json' });
+    if (
+      racedSeq?.feedbackRecord &&
+      racedSeq.feedbackRecord.decision === decision &&
+      String(racedSeq.feedbackRecord.comment ?? '').trim() === normalizedComment
+    ) {
+      await store.setJSON(racedSeq.feedbackKey, racedSeq.feedbackRecord, {
+        onlyIfNew: true,
+      });
+      return { deduplicated: true, feedback: racedSeq.feedbackRecord };
+    }
+  }
+
+  if (cleanIdem) {
+    const idemBlobKey = `idempotency/${review.reviewId}/${idemHash}`;
     const claim = await store.setJSON(
       idemBlobKey,
       { feedbackKey, feedbackRecord },
@@ -344,26 +424,7 @@ export async function appendFeedbackRecord({
         return { deduplicated: true, feedback: racedIdem.feedbackRecord };
       }
     }
-
-    await store.setJSON(feedbackKey, feedbackRecord, { onlyIfNew: true });
-    return { deduplicated: false, feedback: feedbackRecord };
   }
-
-  const feedbackId = `fb_${crypto.randomUUID()}`;
-  const createdAt = new Date(nowMs).toISOString();
-  const paddedTs = String(nowMs).padStart(15, '0');
-  const feedbackKey = `feedback/${review.reviewId}/${paddedTs}-${feedbackId}`;
-
-  const feedbackRecord = {
-    schemaVersion: 1,
-    feedbackId,
-    reviewId: review.reviewId,
-    requirementId,
-    decision,
-    comment,
-    createdAt,
-    idempotencyKey: feedbackId,
-  };
 
   await store.setJSON(feedbackKey, feedbackRecord, { onlyIfNew: true });
   return { deduplicated: false, feedback: feedbackRecord };

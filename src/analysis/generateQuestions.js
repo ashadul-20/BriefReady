@@ -15,7 +15,7 @@ function formatFeaturePhraseForQuestion(value) {
   });
 }
 
-function buildMissingQuestion(item, primaryType) {
+function buildMissingQuestion(item, primaryType, projectClassification = {}) {
   switch (item.field) {
     case 'payment_provider':
       return {
@@ -50,6 +50,14 @@ function buildMissingQuestion(item, primaryType) {
       return {
         field: item.field,
         question: 'How should shipping rates, delivery zones, and order fulfillment be handled?',
+        reason: item.reason,
+        impactCategory: 'scope_deliverables',
+      };
+    case 'digital_delivery':
+      return {
+        field: item.field,
+        question:
+          'How should digital products be delivered or accessed by customers (for example, instant download links, customer account library, or email delivery)?',
         reason: item.reason,
         impactCategory: 'scope_deliverables',
       };
@@ -92,13 +100,29 @@ function buildMissingQuestion(item, primaryType) {
         reason: item.reason,
         impactCategory: 'deadline_scheduling',
       };
-    case 'target_platforms':
+    case 'target_platforms': {
+      const types = Array.isArray(projectClassification?.types) && projectClassification.types.length > 0
+        ? projectClassification.types
+        : [primaryType];
+      const isMobileAppTarget =
+        types.includes('mobile_app') ||
+        (types.includes('food_delivery') &&
+          !types.some(
+            (t) =>
+              t.endsWith('_website') ||
+              t === 'portfolio' ||
+              t === 'ecommerce' ||
+              t === 'web_application'
+          ));
       return {
         field: item.field,
-        question: 'Which mobile platforms should the app target (iOS, Android, or both)?',
+        question: isMobileAppTarget
+          ? 'Which mobile platforms should the app target (iOS, Android, or both)?'
+          : 'Which devices and browsers should the website support: desktop, tablet, mobile, or all three?',
         reason: item.reason,
         impactCategory: 'external_dependencies',
       };
+    }
     case 'backend_api':
       return {
         field: item.field,
@@ -110,6 +134,14 @@ function buildMissingQuestion(item, primaryType) {
       return {
         field: item.field,
         question: 'Is user authentication (login, registration, or account management) required?',
+        reason: item.reason,
+        impactCategory: 'security_roles',
+      };
+    case 'authentication_method':
+      return {
+        field: item.field,
+        question:
+          'How should customers sign in after registration: email and password, phone number with OTP, or another method?',
         reason: item.reason,
         impactCategory: 'security_roles',
       };
@@ -234,7 +266,195 @@ function buildMissingQuestion(item, primaryType) {
   }
 }
 
-function buildUnclearQuestion(finding) {
+const DECISION_DOMAIN_PATTERNS = [
+  {
+    domain: 'target_platforms',
+    fieldRe:
+      /^(?:target_platforms|platforms|platform_selection|launch_platform|release_platform|mobile_platform|target_os|android_only|ios_only|browser_compatibility|browser_support|supported_browsers|cross_browser(?:_.*)?|desktop_and_mobile_browsers|device_compatibility|device_support|supported_devices|desktop_tablet_mobile(?:_.*)?|mobile_platforms|os_support|app_platforms)$/i,
+    textRe:
+      /\b(?:android|ios|mobile\s+platforms?|cross[- ]platform|desktop(?:\s*(?:,|and|or|\/)\s*(?:tablet|mobile))+|mobile\s+browsers?|web\s+browsers?|browsers?|chrome|firefox|safari|edge)\b/i,
+  },
+  {
+    domain: 'authentication_method',
+    fieldRe:
+      /^(?:authentication_method|auth_method|sign_in_method|login_method|otp_login|email_password_login|social_login|sso|login|user_login|sign_in)$/i,
+    textRe:
+      /\b(?:sign[- ]in\s+method|login\s+method|authentication\s+method|how\s+(?:users|customers)\s+sign\s+in)\b/i,
+  },
+  {
+    domain: 'user_registration',
+    fieldRe:
+      /^(?:user_authentication|account_creation|registration|customer_registration|user_registration|sign_up|user_accounts|customer_accounts)$/i,
+  },
+  {
+    domain: 'payment_provider',
+    fieldRe:
+      /^(?:payment_provider|payment_gateway|payment_gateway_selection|payment_processor)$/i,
+    textRe:
+      /\b(?:payment\s+(?:gateway|provider|processor)|gateway\s+selection)\b/i,
+  },
+  {
+    domain: 'checkout_payment',
+    fieldRe:
+      /^(?:checkout_payment|payment_method|online_payment|payment_acceptance|checkout)$/i,
+  },
+  {
+    domain: 'product_nature',
+    fieldRe: /^(?:product_nature|product_type)$/i,
+  },
+  {
+    domain: 'product_categories',
+    fieldRe: /^(?:product_catalog|product_categories|catalog_structure)$/i,
+  },
+  {
+    domain: 'shipping_fulfilment',
+    fieldRe:
+      /^(?:shipping_fulfilment|shipping|fulfilment|fulfillment|delivery_zones|shipping_rates|physical_shipping)$/i,
+    textRe: /\b(?:physical\s+shipping|shipping\s+rates?|delivery\s+zones?)\b/i,
+  },
+  {
+    domain: 'digital_delivery',
+    fieldRe: /^(?:digital_delivery|download_links?|file_delivery|digital_access)$/i,
+    textRe: /\b(?:digital\s+(?:delivery|access|downloads?)|download\s+links?)\b/i,
+  },
+  {
+    domain: 'notifications',
+    fieldRe: /^(?:notifications|push_notifications|notification_channels|notification_preferences)$/i,
+  },
+  {
+    domain: 'design',
+    fieldRe: /^(?:visual_style|design_style|design_references|branding|tablet_layout|layout)$/i,
+    textRe: /\b(?:tablet[- ]optimized\s+layout|tablet\s+layout)\b/i,
+  },
+  {
+    domain: 'content_ownership',
+    fieldRe: /^(?:content_ownership|content_assets|copywriting)$/i,
+  },
+];
+
+export function resolveQuestionDecisionDomain(itemOrFinding = {}) {
+  const field = String(itemOrFinding.field ?? '').trim();
+  const category = String(itemOrFinding.category ?? '').trim();
+  const text = `${itemOrFinding.value ?? ''} ${itemOrFinding.evidence ?? ''}`.trim();
+
+  for (const rule of DECISION_DOMAIN_PATTERNS) {
+    if (field && rule.fieldRe.test(field)) {
+      return rule.domain;
+    }
+    if (rule.textRe && rule.textRe.test(text)) {
+      if (
+        rule.domain === 'target_platforms' &&
+        category !== 'payment' &&
+        category !== 'design' &&
+        category !== 'budget'
+      ) {
+        return rule.domain;
+      }
+      if (rule.domain !== 'target_platforms') {
+        return rule.domain;
+      }
+    }
+    if (rule.domain === 'design' && category === 'design') {
+      return rule.domain;
+    }
+    if (rule.domain === 'checkout_payment' && category === 'payment') {
+      return rule.domain;
+    }
+  }
+
+  return null;
+}
+
+function buildUnclearQuestion(finding, allFindings = []) {
+  const domain = resolveQuestionDecisionDomain(finding);
+
+  if (domain === 'target_platforms') {
+    const isMobilePlatform = /\b(?:ios|android|mobile\s+platforms?)\b/i.test(
+      `${finding.value ?? ''} ${finding.evidence ?? ''}`
+    );
+    return {
+      field: 'target_platforms',
+      question: isMobilePlatform
+        ? `You noted "${finding.evidence}"—which mobile platforms should the app target (iOS, Android, or both)?`
+        : `You noted "${finding.evidence}"—which devices and browsers should be supported?`,
+      reason: finding.reason,
+      impactCategory: 'external_dependencies',
+    };
+  }
+
+  if (domain === 'authentication_method') {
+    return {
+      field: 'authentication_method',
+      question:
+        'How should customers sign in after registration: email and password, phone number with OTP, or another method?',
+      reason: finding.reason,
+      impactCategory: 'security_roles',
+    };
+  }
+
+  if (domain === 'payment_provider') {
+    return {
+      field: 'payment_provider',
+      question: 'Which payment gateway would you prefer to integrate?',
+      reason: finding.reason,
+      impactCategory: 'payment',
+    };
+  }
+
+  if (domain === 'checkout_payment') {
+    const hasConfirmedOnlinePayment = allFindings.some(
+      (f) =>
+        f.status === 'confirmed' &&
+        f.disposition === 'requested' &&
+        ([
+          'online_payment',
+          'online_payments',
+          'online_checkout',
+          'payment_acceptance',
+          'payment_gateway',
+          'checkout',
+        ].includes(f.field) ||
+          /\b(?:online\s+(?:card\s+)?payments?|online\s+checkout)\b/i.test(
+            `${f.value ?? ''} ${f.evidence ?? ''}`
+          ))
+    );
+    return {
+      field: hasConfirmedOnlinePayment ? 'payment_provider' : finding.field,
+      question: hasConfirmedOnlinePayment
+        ? 'Which payment gateway would you prefer to integrate?'
+        : 'How should customers pay: online during checkout, on collection or delivery, or through both options?',
+      reason: finding.reason,
+      impactCategory: 'payment',
+    };
+  }
+
+  if (domain === 'shipping_fulfilment') {
+    return {
+      field: 'shipping_fulfilment',
+      question: 'How should shipping rates, delivery zones, and order fulfillment be handled?',
+      reason: finding.reason,
+      impactCategory: 'scope_deliverables',
+    };
+  }
+
+  if (domain === 'digital_delivery') {
+    return {
+      field: 'digital_delivery',
+      question:
+        'How should digital products be delivered or accessed by customers (for example, instant download links, customer account library, or email delivery)?',
+      reason: finding.reason,
+      impactCategory: 'scope_deliverables',
+    };
+  }
+  if (domain === 'design' && /\btablet[- ]optimized\s+layout\b/i.test(`${finding.value ?? ''} ${finding.evidence ?? ''}`)) {
+    return {
+      field: finding.field,
+      question: 'Would you like to include a tablet-optimized layout in the first release?',
+      reason: finding.reason,
+      impactCategory: 'visual_preferences',
+    };
+  }
+
   if (finding.category === 'design' && finding.field === 'visual_style') {
     return {
       field: finding.field,
@@ -357,9 +577,10 @@ export function generateQuestions(
 
   const questionMap = new Map();
 
-  const upsertQuestion = (field, template, sourceId) => {
-    if (questionMap.has(field)) {
-      const existing = questionMap.get(field);
+  const upsertQuestion = (field, template, sourceId, decisionDomain = null) => {
+    const mapKey = decisionDomain ? `domain:${decisionDomain}` : `field:${field}`;
+    if (questionMap.has(mapKey)) {
+      const existing = questionMap.get(mapKey);
       if (sourceId && !existing.sourceFindingIds.includes(sourceId)) {
         existing.sourceFindingIds.push(sourceId);
       }
@@ -368,9 +589,10 @@ export function generateQuestions(
 
     const impactCategory = template.impactCategory ?? resolveImpactCategory({ field });
     const impactScore = IMPACT_WEIGHTS[impactCategory];
-    questionMap.set(field, {
+    questionMap.set(mapKey, {
       id: `question-${String(questionMap.size + 1).padStart(3, '0')}`,
       field,
+      decisionDomain: decisionDomain ?? field,
       question: template.question,
       priority: getPriorityBand(impactScore),
       impactScore,
@@ -425,17 +647,21 @@ export function generateQuestions(
     upsertQuestion('scope_pages_content', {}, volumeItem.id);
   }
 
+  // Process unclear findings BEFORE missing rules so evidence-linked clarifications
+  // take precedence and suppress duplicate missing questions in the same decision domain.
+  for (const finding of unclearFindings) {
+    const template = buildUnclearQuestion(finding, safeFindings);
+    const domain = resolveQuestionDecisionDomain(finding);
+    upsertQuestion(template.field, template, finding.id, domain);
+  }
+
   for (const item of openMissing) {
     if (consumedMissingFields.has(item.field)) {
       continue;
     }
-    const template = buildMissingQuestion(item, primaryType);
-    upsertQuestion(template.field, template, item.id);
-  }
-
-  for (const finding of unclearFindings) {
-    const template = buildUnclearQuestion(finding);
-    upsertQuestion(template.field, template, finding.id);
+    const template = buildMissingQuestion(item, primaryType, projectClassification);
+    const domain = resolveQuestionDecisionDomain(item);
+    upsertQuestion(template.field, template, item.id, domain);
   }
 
   if (needsProvisioningQuestion) {
@@ -478,7 +704,9 @@ export function generateQuestions(
 
     const first = conflictItems[0];
     const hasPermissionConflict = conflictItems.some(
-      (item) => Boolean(item.actor) || Boolean(item.permissionEffect)
+      (item) =>
+        Boolean(item.actor) ||
+        (Boolean(item.permissionEffect) && item.permissionEffect !== 'none')
     );
     const topicLabel = (first.object || first.field || first.category || 'this requirement')
       .replace(/_/g, ' ')

@@ -7,10 +7,13 @@ const CLIENT_ACCEPTANCE_RE =
   /\b(?:yes|agreed|approve[d]?|confirmed|sounds\s+good|go\s+ahead|let'?s\s+(?:do|use|include|add)|we\s+want\s+that|works\s+for\s+us|please\s+(?:add|include)\s+(?:that|it))\b/i;
 
 const EXPLICIT_CORRECTION_CUE_RE =
-  /\b(?:ignore\s+(?:my\s+|our\s+)?earlier|instead(?:\s+of)?|actually|switch(?:ing)?\s+(?:from\s+\S+\s+)?to|change[d]?\s+(?:the\s+)?(?:\S+\s+){0,4}(?:to|from)|replace[d]?\s+(?:[\w\s]{1,40}?\s+)?(?:with|by)|no\s+longer\s+(?:want|need|require)|cancel\s+(?:the\s+)?(?:earlier|previous)?|drop\s+(?:the\s+)?(?:earlier|previous)?|forget\s+(?:the\s+)?earlier|rather\s+than|update:|not\s+(?:sms|email|two\s+weeks))\b/i;
+  /\b(?:correction\s*:|ignore\s+(?:my\s+|our\s+)?earlier|instead(?:\s+of)?|actually|switch(?:ing)?\s+(?:from\s+\S+\s+)?to|change[d]?\s+(?:the\s+)?(?:\S+\s+){0,4}(?:to|from)|replace[d]?\s+(?:[\w\s]{1,40}?\s+)?(?:with|by)|no\s+longer\s+(?:want|need|require)|cancel\s+(?:the\s+)?(?:earlier|previous)?|drop\s+(?:the\s+)?(?:earlier|previous)?|forget\s+(?:the\s+)?earlier|rather\s+than|update:|not\s+(?:sms|email|two\s+weeks)|not\s+(?:only\s+)?(?:[a-z0-9-]+\s+){1,3}alone)\b/i;
 
 const AMBIGUOUS_CORRECTION_RE =
   /\b(?:maybe|might|possibly|perhaps|not\s+sure|unsure|considering|could\s+(?:we|you)?|i\s+think|more\s+realistic|probably)\b/i;
+
+const PLATFORM_DOMAIN_RE =
+  /\b(?:android|ios|mobile\s+platforms?|target_platforms|launch_platform|release_platform|android_only|ios_only|cross[- ]platform)\b/i;
 
 const TIMELINE_DOMAIN_RE =
   /\b(?:timeline|deadline|duration|launch|deliver|delivery|week|weeks|day|days|month|months|schedule)\b/i;
@@ -50,9 +53,10 @@ export function filterHeaderClauses(clauses = [], messageSpans = []) {
 
 function getAttributeDomain(finding) {
   if (!finding || typeof finding !== 'object') return null;
+  const combined = `${finding.field ?? ''} ${finding.value ?? ''} ${finding.evidence ?? ''}`;
+  if (PLATFORM_DOMAIN_RE.test(combined)) return 'platform';
   if (finding.category === 'timeline') return 'timeline';
   if (finding.category === 'payment') return 'payment';
-  const combined = `${finding.field ?? ''} ${finding.value ?? ''} ${finding.evidence ?? ''}`;
   if (TIMELINE_DOMAIN_RE.test(combined)) return 'timeline';
   if (NOTIFICATION_DOMAIN_RE.test(combined)) return 'notification';
   if (PAYMENT_DOMAIN_RE.test(combined)) return 'payment';
@@ -133,6 +137,9 @@ export function clauseExplicitlyReplacesFinding(clauseText, earlierFinding, late
       }
     }
     return true;
+  }
+  if (earlierDomain === 'platform') {
+    return PLATFORM_DOMAIN_RE.test(clauseText);
   }
   if (earlierDomain === 'notification') {
     return NOTIFICATION_DOMAIN_RE.test(clauseText);
@@ -435,10 +442,11 @@ export function reconcileConversationCorrections(findings = [], messageSpans = [
     for (let i = 0; i < working.length; i += 1) {
       if (i === j) continue;
       const earlier = working[i];
+      const earlierDomain = getAttributeDomain(earlier);
       if (
         earlier.disposition === 'superseded' ||
-        earlier.disposition === 'explicitly_rejected' ||
-        earlier.disposition === 'deferred'
+        earlier.disposition === 'deferred' ||
+        (earlier.disposition === 'explicitly_rejected' && earlierDomain !== 'platform')
       ) {
         continue;
       }
@@ -446,8 +454,6 @@ export function reconcileConversationCorrections(findings = [], messageSpans = [
       const earlierAttr = getAttr(earlier);
       if (!earlierAttr || earlierAttr.speaker !== 'client') continue;
       if (earlierAttr.messageNumber >= laterAttr.messageNumber) continue;
-
-      const earlierDomain = getAttributeDomain(earlier);
       const sameTarget =
         (laterDomain && earlierDomain && laterDomain === earlierDomain) ||
         earlier.field === later.field;
@@ -471,18 +477,21 @@ export function reconcileConversationCorrections(findings = [], messageSpans = [
         disposition: 'superseded',
         conflictId: null,
         supersededBy: later.id,
+        ...(earlierDomain === 'platform' ? { allowed: true, permissionEffect: 'none' } : {}),
         reason: `Superseded by Message #${laterAttr.messageNumber} (${later.evidence}).`,
       };
 
       const laterNegated =
-        later.ruleId?.endsWith('.negated') ||
-        /\b(?:don't|do\s+not|no\s+longer|without|exclude)\b/i.test(later.evidence ?? '');
+        laterDomain !== 'platform' &&
+        (later.ruleId?.endsWith('.negated') ||
+          /\b(?:don't|do\s+not|no\s+longer|without|exclude)\b/i.test(later.evidence ?? ''));
 
       working[j] = {
         ...working[j],
         status: 'confirmed',
         disposition: laterNegated ? 'explicitly_rejected' : 'requested',
         conflictId: null,
+        ...(laterDomain === 'platform' ? { allowed: true, permissionEffect: 'none' } : {}),
         reason: `Confirmed client correction from Message #${laterAttr.messageNumber}.`,
       };
     }

@@ -173,16 +173,25 @@ export async function handleReviewsRequest({
         };
       }
 
+      const projectId =
+        typeof body?.projectId === 'string' ? body.projectId.trim().slice(0, 128) : '';
+      const idempotencyKey =
+        typeof body?.idempotencyKey === 'string'
+          ? body.idempotencyKey.trim().slice(0, 128)
+          : '';
+
       const created = await createReviewRecord({
         store,
+        projectId,
         projectTitle: validation.projectTitle,
         sanitizedBriefSnapshot: validation.sanitizedBriefSnapshot,
         requirementIds: validation.requirementIds,
+        idempotencyKey,
         nowMs: nowFn(),
       });
 
       return {
-        status: 201,
+        status: created.deduplicated ? 200 : 201,
         body: {
           ok: true,
           ...created,

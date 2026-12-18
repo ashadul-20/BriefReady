@@ -1002,8 +1002,8 @@ test('PM Strict Completeness: preserves every Administrator/PM/Employee permissi
   assert.equal(res.validation.valid, true);
   assert.equal(res.analysisMeta.rejectedAiCount, 0);
 
-  // Verify actor capabilities are routed to Functional Requirements (retaining actor info),
-  // while restrictions live strictly under Permissions & Restrictions (allowed: false).
+  // Verify actor capabilities and restrictions are routed to Permissions & Restrictions
+  // (retaining actor info and allowed flags), without leaking restrictions into Functional.
   const perms = res.generatedBrief.sections.find((s) => s.id === 'permissions').items;
   const func = res.generatedBrief.sections.find((s) => s.id === 'functional').items;
 
@@ -1023,8 +1023,8 @@ test('PM Strict Completeness: preserves every Administrator/PM/Employee permissi
     /update task status/i,
     /upload supporting documents/i,
   ]) {
-    const matched = func.find((i) => needle.test(i.text) && i.allowed !== false);
-    assert.ok(matched, `Missing actor capability in Functional Requirements matching ${needle}`);
+    const matched = perms.find((i) => needle.test(i.text) && i.allowed !== false);
+    assert.ok(matched, `Missing actor capability in Permissions & Restrictions matching ${needle}`);
     assert.ok(matched.actor, `Expected retained actor label on ${matched.text}`);
   }
 
@@ -1653,12 +1653,12 @@ test('Conference registration + Notification reconciliation: exact channel/event
 
   // Final brief organization checks (zero duplication across display sections + clean Functional/Tech/Payment separation)
   const display = getBriefDisplaySections(res.generatedBrief);
-  const funcDisplay = display.find((s) => s.id === 'functional');
+  const permsDisplay = display.find((s) => s.id === 'permissions');
   const payDisplay = display.find((s) => s.id === 'payment_integrations');
   const techDisplay = display.find((s) => s.id === 'technical');
 
-  assert.ok(funcDisplay.items.some((i) => i.field === 'online_registration' && i.actor === 'Visitors'));
-  assert.equal(funcDisplay.placeholder, null);
+  assert.ok(permsDisplay.items.some((i) => i.field === 'online_registration' && i.actor === 'Visitors'));
+  assert.equal(permsDisplay.placeholder, null);
   assert.ok(payDisplay.items.some((i) => i.field === 'pay_at_venue'));
   assert.ok(techDisplay.items.some((i) => i.field === 'language_support'));
   assert.ok(techDisplay.items.some((i) => i.field === 'browser_compatibility'));
@@ -1747,8 +1747,8 @@ test('LMS and Repair Booking missing-detection & question priority refinement', 
   const lmsRes = reconcileAiAnalysis(lmsRaw, lmsAi);
   assert.deepEqual(lmsRes.missing, []);
   const lmsDisplay = getBriefDisplaySections(lmsRes.generatedBrief);
-  const lmsFunc = lmsDisplay.find((s) => s.id === 'functional');
-  assert.ok(lmsFunc.items.length >= 3);
+  const lmsPerms = lmsDisplay.find((s) => s.id === 'permissions');
+  assert.ok(lmsPerms.items.length >= 3);
 
   // Repair booking with online booking + confirmation emails -> no contact_method Missing blocker, medium scheduling_rules, no page_count High blocker
   const repairRaw =
@@ -1953,8 +1953,8 @@ test('Negation boundaries, dispatcher condition, double-negative prevention, and
   const excl = res.generatedBrief.sections.find((s) => s.id === 'exclusions').items;
   const sup = res.generatedBrief.sections.find((s) => s.id === 'superseded').items;
 
-  // Request cancellation must be confirmed ALLOWED in Functional Requirements
-  const reqCancel = func.find((i) => /request cancellation/i.test(i.text));
+  // Request cancellation must be confirmed ALLOWED in Permissions & Restrictions
+  const reqCancel = perms.find((i) => /request cancellation/i.test(i.text));
   assert.ok(reqCancel);
   assert.notEqual(reqCancel.allowed, false);
   assert.equal(/cannot|restrict/i.test(reqCancel.text), false);
@@ -1967,8 +1967,8 @@ test('Negation boundaries, dispatcher condition, double-negative prevention, and
   assert.equal(restrictCancel.allowed, false);
   assert.equal(restrictCancel.text, 'Customers cannot cancel confirmed appointments without dispatcher approval');
 
-  // Dispatcher capability stays confirmed in Functional
-  assert.ok(func.some((i) => /approve or reject cancellations/i.test(i.text)));
+  // Dispatcher capability stays confirmed with allowed !== false
+  assert.ok(perms.some((i) => /approve or reject cancellations/i.test(i.text) && i.allowed !== false));
 
   // Online payment exclusion is in Client Exclusions without double-negative or customer permission
   assert.ok(excl.some((i) => /Online payments/i.test(i.text)));
@@ -2044,8 +2044,8 @@ test('Negation boundaries, dispatcher condition, double-negative prevention, and
   assert.equal(compoundRes.validation.valid, true);
   const compFunc = compoundRes.generatedBrief.sections.find((s) => s.id === 'functional').items;
   const compPerm = compoundRes.generatedBrief.sections.find((s) => s.id === 'permissions').items;
-  assert.ok(compFunc.some((i) => /Online repair booking/i.test(i.text) && i.allowed !== false));
-  assert.ok(compFunc.some((i) => /Request cancellation/i.test(i.text) && i.allowed !== false));
+  assert.ok(compPerm.some((i) => /Online repair booking/i.test(i.text) && i.allowed !== false));
+  assert.ok(compPerm.some((i) => /Request cancellation/i.test(i.text) && i.allowed !== false));
   assert.ok(
     compPerm.some(
       (i) =>
@@ -2203,8 +2203,12 @@ test('Exact Scenario Completeness A/B/C: LMS, Repair Booking, and Conference Reg
   assert.equal(lmsRes.projectClassification.primaryType, 'learning_management');
   assert.deepEqual(lmsRes.missing, []);
   const lmsDisplay = getBriefDisplaySections(lmsRes.generatedBrief);
-  assert.equal(lmsDisplay.find((s) => s.id === 'functional').items.length, 5);
-  assert.equal(lmsDisplay.find((s) => s.id === 'permissions').items[0].text, 'Students cannot upload teaching materials');
+  assert.equal(lmsDisplay.find((s) => s.id === 'permissions').items.length, 6);
+  assert.ok(
+    lmsDisplay
+      .find((s) => s.id === 'permissions')
+      .items.some((i) => i.text === 'Students cannot upload teaching materials' && i.allowed === false)
+  );
   assert.ok(lmsDisplay.find((s) => s.id === 'payment_integrations').items.some((i) => /institute office/i.test(i.text)));
   assert.ok(lmsDisplay.find((s) => s.id === 'exclusions').items.some((i) => /Online payments/i.test(i.text)));
   assert.ok(lmsDisplay.find((s) => s.id === 'deferred').items.some((i) => /Live classes/i.test(i.text)));
@@ -2235,7 +2239,7 @@ test('Exact Scenario Completeness A/B/C: LMS, Repair Booking, and Conference Reg
   assert.equal(repRes.validation.valid, true);
   assert.equal(repRes.missing.some((m) => m.field === 'payment_provider'), false);
   const repDisplay = getBriefDisplaySections(repRes.generatedBrief);
-  assert.ok(repDisplay.find((s) => s.id === 'functional').items.some((i) => /Request cancellation/i.test(i.text)));
+  assert.ok(repDisplay.find((s) => s.id === 'permissions').items.some((i) => /Request cancellation/i.test(i.text) && i.allowed !== false));
   assert.ok(
     repDisplay
       .find((s) => s.id === 'permissions')
@@ -2287,9 +2291,10 @@ test('Exact Scenario Completeness A/B/C: LMS, Repair Booking, and Conference Reg
   assert.equal(confSup.supersededBy, confRegEmail.id);
 
   const confDisplay = getBriefDisplaySections(confRes.generatedBrief);
-  assert.equal(
-    confDisplay.find((s) => s.id === 'permissions').items[0].text,
-    'Attendees cannot modify the conference schedule'
+  assert.ok(
+    confDisplay
+      .find((s) => s.id === 'permissions')
+      .items.some((i) => i.text === 'Attendees cannot modify the conference schedule' && i.allowed === false)
   );
   const allDisplayIds = confDisplay.flatMap((s) => s.items.map((i) => i.id));
   assert.equal(new Set(allDisplayIds).size, allDisplayIds.length);

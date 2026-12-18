@@ -50,7 +50,11 @@ const CLIENT_FACING_SECTION_IDS = new Set([
  *   requirementIds: string[]
  * }}
  */
-export function buildSanitizedBriefSnapshot(brief, displaySections = null) {
+export function buildSanitizedBriefSnapshot(
+  brief,
+  displaySections = null,
+  { projectTitle = '', projectId = '' } = {}
+) {
   if (!brief || typeof brief !== 'object') {
     throw new Error('Cannot create review snapshot: Project Brief is missing.');
   }
@@ -61,10 +65,18 @@ export function buildSanitizedBriefSnapshot(brief, displaySections = null) {
       ? brief.sections
       : [];
 
-  const title =
-    typeof brief.title === 'string' && brief.title.trim().length > 0
-      ? brief.title.trim().slice(0, 200)
-      : 'Project Brief';
+  const preferredTitle =
+    typeof projectTitle === 'string' && projectTitle.trim().length > 0
+      ? projectTitle.trim()
+      : typeof brief.title === 'string' && brief.title.trim().length > 0
+        ? brief.title.trim()
+        : 'Project Brief';
+
+  const title = preferredTitle.slice(0, 200);
+  const cleanProjectId =
+    typeof projectId === 'string' && projectId.trim().length > 0
+      ? projectId.trim().slice(0, 128)
+      : '';
 
   const overview =
     typeof brief.overview === 'string'

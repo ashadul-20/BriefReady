@@ -23,14 +23,22 @@ const OWNER_STATUS_BADGE = {
 
 export function DeveloperFeedbackPanel({
   ownerReviews = [],
+  selectedReviewId: controlledSelectedReviewId = null,
+  onSelectReviewId = null,
+  activeProjectId = null,
   onSaveRecoveredReview = null,
   onShareCurrentBrief = null,
   isCreatingReview = false,
   onBackToDashboard = null,
 }) {
-  const [selectedReviewId, setSelectedReviewId] = useState(
+  const [localSelectedReviewId, setLocalSelectedReviewId] = useState(
     () => ownerReviews[0]?.reviewId ?? ''
   );
+  const selectedReviewId =
+    controlledSelectedReviewId !== null
+      ? controlledSelectedReviewId
+      : localSelectedReviewId;
+  const setSelectedReviewId = onSelectReviewId ?? setLocalSelectedReviewId;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [feedbackData, setFeedbackData] = useState(null);
@@ -81,7 +89,7 @@ export function DeveloperFeedbackPanel({
     } else {
       setFeedbackData(null);
     }
-  }, [selectedReviewId, ownerReviews.length]);
+  }, [activeSavedReview?.reviewId, ownerReviews.length]);
 
   async function handleCopyShareLink() {
     if (!activeSavedReview?.shareUrl) return;
@@ -243,11 +251,20 @@ export function DeveloperFeedbackPanel({
                   onChange={(e) => setSelectedReviewId(e.target.value)}
                   className="min-h-[38px] rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                 >
-                  {ownerReviews.map((rev) => (
-                    <option key={rev.reviewId} value={rev.reviewId}>
-                      {rev.projectTitle} ({new Date(rev.createdAt).toLocaleDateString()})
-                    </option>
-                  ))}
+                  {ownerReviews.map((rev) => {
+                    const isSuperseded = rev.versionStatus === 'superseded';
+                    const versionLabel = isSuperseded ? 'Superseded' : 'Active';
+                    const projectTag =
+                      activeProjectId && rev.projectId === activeProjectId
+                        ? ' · Current Project'
+                        : '';
+                    return (
+                      <option key={rev.reviewId} value={rev.reviewId}>
+                        {rev.projectTitle} — {versionLabel}{projectTag} (
+                        {new Date(rev.createdAt).toLocaleString()})
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 
@@ -276,6 +293,47 @@ export function DeveloperFeedbackPanel({
                 >
                   {loading ? 'Refreshing...' : 'Refresh Feedback'}
                 </button>
+              </div>
+            </div>
+          ) : null}
+
+          {activeSavedReview ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-slate-50/70 px-4 py-3 text-xs text-slate-600">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-slate-900">
+                  {feedbackData?.review?.projectTitle || activeSavedReview.projectTitle}
+                </span>
+                <span
+                  className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                    activeSavedReview.versionStatus === 'superseded'
+                      ? 'border-amber-200 bg-amber-50 text-amber-800'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  }`}
+                >
+                  {activeSavedReview.versionStatus === 'superseded'
+                    ? 'Superseded Version'
+                    : 'Active Version'}
+                </span>
+                {feedbackData?.review?.reviewStatus ? (
+                  <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                    Status: {feedbackData.review.reviewStatus}
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+                <span>
+                  Created: {new Date(activeSavedReview.createdAt).toLocaleString()}
+                </span>
+                {activeSavedReview.expiresAt ? (
+                  <span>
+                    Expires: {new Date(activeSavedReview.expiresAt).toLocaleDateString()}
+                  </span>
+                ) : null}
+                {summary ? (
+                  <span className="font-medium text-slate-700">
+                    Latest: {summary.approved} Approved · {summary.changesRequested} Changes · {summary.awaitingReview} Awaiting
+                  </span>
+                ) : null}
               </div>
             </div>
           ) : null}
