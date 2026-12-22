@@ -4,8 +4,8 @@
 
 <br/>
 
-![Round 3](https://img.shields.io/badge/ROUND_3-RELEASE_CANDIDATE-2563EB?style=flat-square&labelColor=0B1220)
-![Tests](https://img.shields.io/badge/TESTS-226%2F226-10B981?style=flat-square&labelColor=0B1220)
+![Round 3](https://img.shields.io/badge/ROUND_3-PRODUCTION_RELEASE-2563EB?style=flat-square&labelColor=0B1220)
+![Tests](https://img.shields.io/badge/TESTS-236%2F236-10B981?style=flat-square&labelColor=0B1220)
 ![Build](https://img.shields.io/badge/BUILD-PASSING-10B981?style=flat-square&labelColor=0B1220)
 ![Gemini](https://img.shields.io/badge/GEMINI-3.5--FLASH--LITE-10B981?style=flat-square&labelColor=0B1220)
 ![Storage](https://img.shields.io/badge/CLIENT_REVIEWS-NETLIFY_BLOBS-8B5CF6?style=flat-square&labelColor=0B1220)
@@ -49,7 +49,7 @@ Freelancers, independent developers, designers, and small agencies rarely receiv
 
 **BriefReady** converts single client requests and multi-message conversations into structured, **evidence-linked, editable Project Briefs** before implementation begins. Every confirmed requirement is tied to verbatim client wording and exact character offsets, while uncertainties, missing details, exclusions, deferrals, and conflicts remain explicitly separated.
 
-| Typical AI Summary | BriefReady |
+| Unstructured Summarization | BriefReady |
 |:--|:--|
 | Blends requests, developer ideas, and guesses into one list | Separates **seven verdict states** and keeps developer suggestions unconfirmed until client acceptance |
 | Paraphrases without proof | Links every requirement to **verbatim source quotations** and character ranges (`Inspect Evidence`) |
@@ -80,6 +80,16 @@ Freelancers, independent developers, designers, and small agencies rarely receiv
 - **Multi-Project Management (`My Projects`):** Create, open, rename, and delete independent project workspaces with automatic migration of legacy single-workspace data.
 - **Search & Seven Verdict Filters:** Filter requirements inside a workspace by keyword (title, description, or verbatim evidence) and across all seven verdict states (`Confirmed`, `Unclear`, `Missing`, `Excluded`, `Superseded`, `Deferred`, `Needs Review`).
 - **Visual Distribution & Evidence Navigation:** Interactive Requirements Distribution donut chart, `Inspect Evidence` traceability drawer (highlighting verbatim spans inside the original request or message thread), and responsive desktop/mobile drawer navigation.
+
+### Additional Enhancement — Premium Animated Analysis Experience
+- **Animated Progress & Timeline:** Displays a tabular percentage (`10% -> 20% -> 40% -> 60% -> 80% -> 100%`), gradient shimmer progress bar, and a 4-stage interactive timeline (`Reading Client Request`, `Extracting Requirements`, `Verifying Source Evidence`, `Preparing Project Brief`) with completed-stage checkmarks and an active-stage pulse.
+- **Animated Shield & Contextual Microcopy:** Features a pulsing center shield that transitions into a completion checkmark at `100%`, stage-specific contextual messages (adapting between `Single Request` and `Conversation` modes), and a subtle background radial aura.
+- **Responsive & Accessible Motion:** Uses a horizontal timeline on desktop, a vertical timeline on mobile, and `prefers-reduced-motion` support.
+- **Honest Completion Gating:** Intermediate progress (`10%–80%`) is frontend stage-driven estimated progress rather than precise backend progress measurement; `100%` completion is triggered only after a valid successful response from either Live Gemini or `Local Deterministic Fallback` (never on error), while preserving the existing analysis engine, API contracts, Gemini configuration, and Assumption Firewall.
+
+<div align="center">
+<img src="docs/briefready-analysis-progress.png" alt="BriefReady animated analysis progress screen at 80% with completed stages and active stage indicator" width="90%"/>
+</div>
 
 ---
 
@@ -117,7 +127,7 @@ BriefReady uses a **hybrid AI + deterministic architecture**—Gemini proposes s
 | **Excluded** | Explicitly rejected or marked out of scope by the client |
 | **Superseded** | An earlier client requirement explicitly replaced by a later client correction (linked to its replacement) |
 | **Deferred** | Explicitly described as optional or deferred to a future phase (e.g., Phase 2) |
-| **Needs Review** | Contradictory instructions without explicit replacement wording, prompt-injection attempts, or findings that failed firewall validation |
+| **Needs Review** | Contradictory, ambiguous, or ungrounded findings (including unverified evidence offsets or firewall-blocked items) requiring human verification |
 
 ---
 
@@ -205,20 +215,33 @@ Edit `.env` (gitignored) and configure your server-side variables without `VITE_
 - **Functions directory:** `netlify/functions` (`node_bundler = "esbuild"`)
 - **API routes:** `/api/analyze` and `/api/reviews` / `/api/reviews/*`
 
-### Production Prerequisites
+### Production Prerequisites & Verification
 1. Set `GEMINI_API_KEY` and `GEMINI_MODEL=gemini-3.5-flash-lite` in **Netlify Site Configuration -> Environment variables** (server-side only).
 2. Ensure **Netlify Blobs** is enabled on the Netlify site for `/api/reviews` persistence.
-3. After deploying, verify in production:
-   - `POST /api/analyze` returns `HTTP 200` with `mode: "gemini"` and `model: "gemini-3.5-flash-lite"`.
-   - Creating a client review link, opening it in an Incognito window, submitting feedback, and retrieving owner feedback work end-to-end against production Netlify Blobs.
+3. For any future redeployment, confirm `/api/analyze` returns `HTTP 200` with `gemini-3.5-flash-lite` and `/api/reviews` persists end-to-end.
 
-> **Verification Scope Note:** Local verification (`npx netlify dev` with local Gemini calls and local Netlify Blobs emulation) has been completed for Round 3. Production environment variables and production Netlify Blobs persistence for Round 3 must be confirmed after deploying the Round 3 release.
+The deployed Round 3 application on [`https://briefready2021.netlify.app/`](https://briefready2021.netlify.app/) has already been smoke-tested successfully in production:
+
+| Production workflow | Verified result |
+|:--|:--|
+| Homepage | HTTP 200 |
+| Gemini analysis | HTTP 200 |
+| Gemini model | `gemini-3.5-flash-lite` |
+| Client Review creation | HTTP 201 |
+| Public review retrieval | Successful |
+| Feedback submission | HTTP 201 |
+| Owner feedback retrieval | HTTP 200 |
+| Unauthorized owner access | HTTP 401 |
 
 ---
 
 ## I. Testing & Quality Assurance
 
-**Current verified baseline: `226 / 226` automated tests passed (`0` failed, `0` skipped) and production `vite build` succeeded.**
+**236 / 236 automated tests passed**
+- 0 failed.
+- 0 skipped.
+
+Production `vite build` succeeded.
 
 | Test Suite | Coverage |
 |:--|:--|
@@ -230,6 +253,7 @@ Edit `.env` (gitignored) and configure your server-side variables without `VITE_
 | `tests/requirementsIntelligenceUpgrade.test.js` & `tests/releaseQualityRegression.test.js` | Dual Functional/Permissions mapping, Technical Compatibility vs Payment partitioning, semantic question deduplication, project-type-aware rules |
 | `tests/assumptionFirewall.test.js`, `tests/analyzeRequest.test.js`, `tests/geminiIntegration.test.js` | Evidence offset validation, prompt-injection neutralization, Gemini reconciliation, deterministic fallback |
 | `tests/semanticRegressionSuite.test.js`, `tests/sevenScenariosRegression.test.js`, `tests/releaseAudit.test.js` | End-to-end multi-domain scenarios, brief editing/reset, exports |
+| `tests/loadingProgress.test.js` | Loading progress milestones, 80% pending cap, 100% completion gating, error isolation, mode-aware copy, reduced-motion & timer cleanup |
 
 See [`ROUND3_MANUAL_QA.md`](ROUND3_MANUAL_QA.md) for the step-by-step manual QA checklist covering Conversation Intelligence, Client Review, Interactive Workspace, and Core Regressions.
 
@@ -241,7 +265,6 @@ See [`ROUND3_MANUAL_QA.md`](ROUND3_MANUAL_QA.md) for the step-by-step manual QA 
 - **Independent brief item editing:** Positive actor-attributed capabilities appear in both `Functional Requirements` and `Permissions & Restrictions` as separate editable items sharing `sourceFindingIds`; editing wording in one section does not automatically rewrite the other.
 - **AI variability & upstream limits:** Gemini can vary how it groups related clauses across runs, and transient upstream errors or rate limits fall back to the deterministic local engine (disclosed in the header provenance badge).
 - **Input size cap:** Requests and serialized conversations are capped at `25,000` characters.
-- **Production verification pending deploy:** Round 3 production Netlify Blobs and live site environment variables must be smoke-tested after deployment.
 
 ---
 
@@ -267,7 +290,7 @@ See [`ROUND3_MANUAL_QA.md`](ROUND3_MANUAL_QA.md) for the step-by-step manual QA 
 
 **Built so that no builder has to guess what the client meant.**
 
-Team **Two Bits** · Round 3 Release Candidate
+Team **Two Bits** · Round 3 Production Release
 
 [Live product](https://briefready2021.netlify.app/) · [Source repository](https://github.com/ashadul-20/BriefReady)
 
